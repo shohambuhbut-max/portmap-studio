@@ -39,7 +39,7 @@ window.AdviceTopology = (() => {
     });
     $("chkTopoDevices").addEventListener("change", (e) => {
       tState.showAllDevices = e.target.checked;
-      computeLayout(false);
+      computeLayout(true);
       render();
       fitToView();
     });
@@ -130,14 +130,52 @@ window.AdviceTopology = (() => {
     return { w: SW_W, h: SW_H };
   }
 
-  // Smart tower-clustered hierarchical layout:
-  // Row 0: Core / Upstream switch(es)
-  // Below: One crisp vertical column per Tower (Tower A, Tower B, Tower C...) sorted by tier (1 -> 2 -> 3)
+  // Dynamic bounding-box-aware tower layout:
+  // Measures every switch's expanded device grid first so neither lower switches in the same tower
+  // nor adjacent tower columns EVER overlap when devices are opened!
   function computeLayout(forceReset) {
     if (!tState.graph) return;
     const nodes = tState.graph.nodes;
     const cores = nodes.filter((n) => n.kind === "core");
     const switches = nodes.filter((n) => n.kind === "switch");
+
+    // Pre-group currently visible end devices by parent switch
+    const devicesByParent = new Map();
+    nodes.filter((n) => n.kind === "device").forEach((d) => {
+      if (!tState.showAllDevices && !tState.expandedSwitches.has(d.parentNodeId)) return;
+      if (!devicesByParent.has(d.parentNodeId)) devicesByParent.set(d.parentNodeId, []);
+      devicesByParent.get(d.parentNodeId).push(d);
+    });
+    // Sort devices by port number for neat port-ordered visual layout
+    devicesByParent.forEach((devs) => {
+      devs.sort((a, b) => (a.parentPort || "").localeCompare(b.parentPort || "", undefined, { numeric: true }));
+    });
+
+    const DEV_GAP_X = 14;
+    const DEV_GAP_Y = 12;
+    const DEV_TOP_OFFSET = 28; // space between switch bottom and first device row
+
+    // Compute exact bounding footprint for each switch (including its expanded devices, if any)
+    const footprint = new Map();
+    switches.forEach((sw) => {
+      const devs = devicesByParent.get(sw.id) || [];
+      if (devs.length === 0) {
+        footprint.set(sw.id, { w: SW_W, h: SW_H, cols: 0, rows: 0, devs });
+        return;
+      }
+      // Keep columns compact (2 cols when many switches expanded, up to 3 for single/large switch)
+      const cols = devs.length <= 2 ? devs.length : (devs.length <= 6 ? 2 : 3);
+      const rows = Math.ceil(devs.length / cols);
+      const gridW = cols * DEV_W + (cols - 1) * DEV_GAP_X;
+      const gridH = rows * DEV_H + (rows - 1) * DEV_GAP_Y;
+      footprint.set(sw.id, {
+        w: Math.max(SW_W, gridW),
+        h: SW_H + DEV_TOP_OFFSET + gridH,
+        cols,
+        rows,
+        devs,
+      });
+    });
 
     // Group switches by towerGroup
     const towerMap = new Map();
@@ -148,59 +186,73 @@ window.AdviceTopology = (() => {
     });
 
     const towerNames = Array.from(towerMap.keys()).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-    const colGap = 250;
-    const rowGap = 138;
-    const startY = cores.length ? 210 : 60;
+    const TOWER_GAP_X = 76;
+    const SW_GAP_Y = 64;
+    const startY = cores.length ? 215 : 70;
 
-    // Layout towers across columns
-    const totalW = Math.max(1, towerNames.length - 1) * colGap;
-    const startX = 120;
+    // Place each tower column using its real maximum width so adjacent towers NEVER collide
+    let cursorX = 80;
+    const towerCenters = [];
 
-    towerNames.forEach((tName, colIdx) => {
+    towerNames.forEach((tName) => {
       const list = towerMap.get(tName);
       list.sort((a, b) => {
         if (a.tier !== b.tier) return a.tier - b.tier;
         return a.label.localeCompare(b.label, undefined, { numeric: true });
       });
-      const x = startX + colIdx * colGap;
-      list.forEach((sw, idx) => {
-        if (forceReset || !tState.positions.has(sw.id)) {
-          const y = startY + idx * rowGap;
-          tState.positions.set(sw.id, { x, y });
-        }
+
+      let colW = SW_W;
+      list.forEach((sw) => {
+        const fp = footprint.get(sw.id);
+        if (fp && fp.w > colW) colW = fp.w;
       });
+
+      const colCenterX = cursorX + colW / 2;
+      towerCenters.push(colCenterX);
+
+      let cursorY = startY;
+      list.forEach((sw) => {
+        const fp = footprint.get(sw.id);
+        const swCenterY = cursorY + SW_H / 2;
+        if (forceReset || !tState.positions.has(sw.id)) {
+          tState.positions.set(sw.id, { x: colCenterX, y: swCenterY });
+        }
+        const swPos = tState.positions.get(sw.id);
+
+        // Place this switch's expanded devices cleanly in a centered grid underneath it
+        if (fp && fp.devs.length > 0) {
+          const gridTopY = swPos.y + SW_H / 2 + DEV_TOP_OFFSET;
+          fp.devs.forEach((d, idx) => {
+            if (forceReset || !tState.positions.has(d.id)) {
+              const r = Math.floor(idx / fp.cols);
+              const c = idx % fp.cols;
+              const rowCount = (r === fp.rows - 1 && fp.devs.length % fp.cols !== 0)
+                ? fp.devs.length % fp.cols
+                : fp.cols;
+              const rowW = rowCount * DEV_W + (rowCount - 1) * DEV_GAP_X;
+              const dx = -rowW / 2 + DEV_W / 2 + c * (DEV_W + DEV_GAP_X);
+              const dy = gridTopY + DEV_H / 2 + r * (DEV_H + DEV_GAP_Y);
+              tState.positions.set(d.id, { x: swPos.x + dx, y: dy });
+            }
+          });
+        }
+
+        cursorY += (fp ? fp.h : SW_H) + SW_GAP_Y;
+      });
+
+      cursorX += colW + TOWER_GAP_X;
     });
 
-    // Center core nodes nicely above the tower columns
-    const centerX = startX + totalW / 2;
+    // Center core node(s) over the full dynamic horizontal span of all towers
+    const spanCenterX = towerCenters.length
+      ? (towerCenters[0] + towerCenters[towerCenters.length - 1]) / 2
+      : 300;
     const coreSpacing = 270;
-    const coreStartX = centerX - ((cores.length - 1) * coreSpacing) / 2;
+    const coreStartX = spanCenterX - ((cores.length - 1) * coreSpacing) / 2;
     cores.forEach((c, idx) => {
       if (forceReset || !tState.positions.has(c.id)) {
-        tState.positions.set(c.id, { x: coreStartX + idx * coreSpacing, y: 50 });
+        tState.positions.set(c.id, { x: coreStartX + idx * coreSpacing, y: 58 });
       }
-    });
-
-    // Layout visible end-device leaf nodes cleanly underneath/beside their parent switch
-    const devicesByParent = new Map();
-    nodes.filter((n) => n.kind === "device").forEach((d) => {
-      if (!tState.showAllDevices && !tState.expandedSwitches.has(d.parentNodeId)) return;
-      if (!devicesByParent.has(d.parentNodeId)) devicesByParent.set(d.parentNodeId, []);
-      devicesByParent.get(d.parentNodeId).push(d);
-    });
-
-    devicesByParent.forEach((devs, parentId) => {
-      const pPos = tState.positions.get(parentId) || { x: 200, y: 200 };
-      const cols = Math.min(3, Math.max(1, Math.ceil(Math.sqrt(devs.length))));
-      devs.forEach((d, idx) => {
-        if (forceReset || !tState.positions.has(d.id)) {
-          const r = Math.floor(idx / cols);
-          const c = idx % cols;
-          const dx = (c - (cols - 1) / 2) * (DEV_W + 14);
-          const dy = SW_H + 34 + r * (DEV_H + 14);
-          tState.positions.set(d.id, { x: pPos.x + dx, y: pPos.y + dy });
-        }
-      });
     });
   }
 
@@ -244,9 +296,9 @@ window.AdviceTopology = (() => {
     });
     svg.appendChild(rootG);
 
-    // 1. Draw subtle Tower Zone backplates behind grouped switches
+    // 1. Draw subtle Tower Zone backplates behind grouped switches AND their expanded devices
     const towerBoxes = new Map();
-    nodes.filter((n) => n.kind === "switch" && n.towerGroup && n.towerGroup !== "Switches").forEach((n) => {
+    nodes.filter((n) => n.kind !== "core" && n.towerGroup && n.towerGroup !== "Switches").forEach((n) => {
       const pos = tState.positions.get(n.id);
       if (!pos) return;
       const sz = nodeSize(n);
@@ -298,16 +350,45 @@ window.AdviceTopology = (() => {
       const isDim = tState.search && !(matchSet.has(l.source) && matchSet.has(l.target));
       const isHighlight = tState.selectedNodeId && (l.source === tState.selectedNodeId || l.target === tState.selectedNodeId);
 
-      // Smooth cubic curve between nodes
-      const dx = p2.x - p1.x;
-      const dy = p2.y - p1.y;
+      // Route clean cables:
+      // - Access device links exit from switch bottom-center to device top-center (neat fan/tree)
+      // - Uplink cables route cleanly around expanded device grids when switches are stacked vertically
+      const n1 = nodeById.get(l.source);
+      const n2 = nodeById.get(l.target);
       let pathD;
-      if (Math.abs(dy) >= Math.abs(dx) * 0.45) {
-        const my = (p1.y + p2.y) / 2;
-        pathD = `M ${p1.x} ${p1.y} C ${p1.x} ${my}, ${p2.x} ${my}, ${p2.x} ${p2.y}`;
+      let labelX = (p1.x + p2.x) / 2;
+      let labelY = (p1.y + p2.y) / 2;
+
+      if (l.kind === "access") {
+        const sY = p1.y + SW_H / 2;
+        const tY = p2.y - DEV_H / 2;
+        const busY = sY + 13;
+        pathD = `M ${p1.x} ${sY} L ${p1.x} ${busY} L ${p2.x} ${busY} L ${p2.x} ${tY}`;
+        labelX = p2.x;
+        labelY = tY - 11;
       } else {
-        const mx = (p1.x + p2.x) / 2;
-        pathD = `M ${p1.x} ${p1.y} C ${mx} ${p1.y}, ${mx} ${p2.y}, ${p2.x} ${p2.y}`;
+        const dx = p2.x - p1.x;
+        const dy = p2.y - p1.y;
+        const sameColumn = Math.abs(dx) < 25 && Math.abs(dy) > 40;
+        const upperNode = p1.y < p2.y ? n1 : n2;
+        const upperHasDevs = upperNode && upperNode.kind === "switch" &&
+          (tState.showAllDevices || tState.expandedSwitches.has(upperNode.id)) &&
+          (upperNode.accessDevices > 0);
+
+        if (sameColumn && upperHasDevs) {
+          // Route uplink gracefully along the right outer edge of the expanded device grid so it never cuts across device cards!
+          const halfGridW = upperNode.accessDevices > 6 ? (DEV_W * 1.5 + 14) : (DEV_W + 7);
+          const sideX = Math.max(p1.x, p2.x) + halfGridW + 24;
+          pathD = `M ${p1.x + SW_W / 2} ${p1.y} C ${sideX} ${p1.y}, ${sideX} ${p2.y}, ${p2.x + SW_W / 2} ${p2.y}`;
+          labelX = sideX - 8;
+          labelY = (p1.y + p2.y) / 2;
+        } else if (Math.abs(dy) >= Math.abs(dx) * 0.45) {
+          const my = (p1.y + p2.y) / 2;
+          pathD = `M ${p1.x} ${p1.y} C ${p1.x} ${my}, ${p2.x} ${my}, ${p2.x} ${p2.y}`;
+        } else {
+          const mx = (p1.x + p2.x) / 2;
+          pathD = `M ${p1.x} ${p1.y} C ${mx} ${p1.y}, ${mx} ${p2.y}, ${p2.x} ${p2.y}`;
+        }
       }
 
       let stroke = "#4b5563";
@@ -343,8 +424,8 @@ window.AdviceTopology = (() => {
 
       // Port / Speed pill label at midpoint
       if (tState.showLabels && (l.kind === "uplink" || isHighlight)) {
-        const mx = (p1.x + p2.x) / 2;
-        const my = (p1.y + p2.y) / 2;
+        const mx = labelX;
+        const my = labelY;
         let text = "";
         if (l.kind === "uplink") {
           const pA = l.sourcePort || "";
@@ -751,8 +832,9 @@ window.AdviceTopology = (() => {
       btnTog.addEventListener("click", () => {
         if (tState.expandedSwitches.has(id)) tState.expandedSwitches.delete(id);
         else tState.expandedSwitches.add(id);
-        computeLayout(false);
+        computeLayout(true);
         render();
+        fitToView();
         selectNode(id);
       });
     }
