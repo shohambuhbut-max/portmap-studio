@@ -1,0 +1,546 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Advice PortMap — Switch & Port Mapper</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Hardware Command Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 28 28" width="26" height="26" fill="none">
+            <rect x="2" y="5" width="24" height="18" rx="3" fill="#16181D" stroke="#E05219" stroke-width="1.8"/>
+            <rect x="6" y="10" width="4" height="4" rx="0.8" fill="#10B981"/>
+            <rect x="12" y="10" width="4" height="4" rx="0.8" fill="#F59E0B"/>
+            <rect x="18" y="10" width="4" height="4" rx="0.8" fill="#3B82F6"/>
+            <line x1="6" y1="18" x2="22" y2="18" stroke="#6B7280" stroke-width="1.5" stroke-linecap="round"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <div class="brand-title">ADVICE <span>PORTMAP</span></div>
+          <div class="brand-sub">Switch MAC &bull; IP &bull; Excel Mapper</div>
+        </div>
+      </div>
+
+      <nav class="mode-tabs" role="tablist">
+        <button class="mode-tab active" id="tabSetup" data-view="setup" role="tab">
+          <span class="tab-step">01</span> Setup &amp; Scan
+          <span class="tab-pill" id="badgeSwitchCount">0</span>
+        </button>
+        <button class="mode-tab" id="tabResults" data-view="results" role="tab">
+          <span class="tab-step">02</span> Port Map &amp; Export
+          <span class="tab-pill" id="badgeDeviceCount">0</span>
+        </button>
+      </nav>
+
+      <div class="topbar-actions">
+        <button class="btn btn-ghost" id="btnLoadDemo" title="Preview with 3 realistic Advice switches">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><path d="M4 3.2v9.6L12.5 8 4 3.2z"/></svg>
+          Demo
+        </button>
+        <button class="btn btn-primary" id="btnScanNow">
+          <span class="btn-dot" id="scanBtnDot"></span>
+          <span id="scanBtnText">Scan Switches</span>
+        </button>
+        <div class="export-wrap">
+          <button class="btn btn-export" id="btnExportMenu">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6">
+              <path d="M8 2v8m0 0L5 7m3 3l3-3M2.5 11.5v1.5a1 1 0 001 1h9a1 1 0 001-1v-1.5" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            Export Excel
+          </button>
+          <div class="export-popover hidden" id="exportPopover">
+            <div id="exportReadyPane">
+              <div class="popover-title">Excel Export Options (.xlsx)</div>
+              <label class="chk-row"><input type="checkbox" id="expEmptyPorts" /> <span>Include empty/unused ports in each section</span></label>
+              <label class="chk-row"><input type="checkbox" id="expUplinkMacs" /> <span>Expand all MACs on Uplink/Trunk ports</span></label>
+              <label class="chk-row"><input type="checkbox" id="expPerSwitch" /> <span>Also add separate tab per switch</span></label>
+              <label class="chk-row"><input type="checkbox" id="expDiagnostics" checked /> <span>Include Unmatched MACs &amp; Notes tab</span></label>
+              <div class="popover-actions" style="display:flex;flex-direction:column;gap:7px">
+                <button class="btn btn-export btn-full" id="btnDoExportSave">Save As Excel (.xlsx)...</button>
+                <button class="btn btn-outline btn-full" id="btnDoExportQuick">Quick Save to Desktop</button>
+              </div>
+            </div>
+            <div id="exportEmptyPane" class="hidden">
+              <div class="popover-title">Nothing to Export Yet</div>
+              <p class="card-sub" style="margin-bottom:10px">Run a switch scan first (or load Demo) to collect MAC/IP port tables before exporting to Excel.</p>
+              <div style="display:flex;flex-direction:column;gap:7px">
+                <button class="btn btn-primary btn-full" id="btnPopScanNow">Scan Switches Now</button>
+                <button class="btn btn-outline btn-full" id="btnPopDemo">Load 3-Switch Demo</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <main class="workspace">
+      <!-- ==================== VIEW 1: SETUP & SCAN ==================== -->
+      <section class="view active" id="viewSetup">
+        <div class="setup-grid">
+          <!-- Left Column: Switch Inventory -->
+          <div class="col-main">
+            <!-- Shared Credentials & Profiles Bar -->
+            <div class="card compact-card">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title">Default Credentials &amp; Profiles</h2>
+                  <p class="card-sub">Set once and apply to all Advice switches, or customize per switch below.</p>
+                </div>
+                <div class="profile-bar">
+                  <select id="profileSelect" class="input input-sm" title="Saved site profiles">
+                    <option value="">Load Profile...</option>
+                  </select>
+                  <button class="btn btn-xs btn-outline" id="btnSaveProfile">Save Profile</button>
+                  <button class="btn btn-xs btn-ghost-danger hidden" id="btnDeleteProfile" title="Delete selected profile">&times;</button>
+                </div>
+              </div>
+              <div class="defaults-row">
+                <div class="field">
+                  <label>Protocol</label>
+                  <select id="defProto" class="input">
+                    <option value="auto" selected>Auto (SNMP &rarr; SSH &rarr; Telnet)</option>
+                    <option value="snmp">SNMP Only</option>
+                    <option value="ssh">SSH Only</option>
+                    <option value="telnet">Telnet Only</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>SSH / Telnet User</label>
+                  <input id="defUser" class="input mono" type="text" value="admin" placeholder="admin" />
+                </div>
+                <div class="field">
+                  <label>Password</label>
+                  <input id="defPass" class="input mono" type="password" placeholder="••••••••" />
+                </div>
+                <div class="field">
+                  <label>SNMP Community</label>
+                  <input id="defCommunity" class="input mono" type="text" value="public" placeholder="public" />
+                </div>
+                <div class="field field-btn">
+                  <label>&nbsp;</label>
+                  <button class="btn btn-outline btn-full" id="btnApplyDefaults" title="Apply these credentials to every switch in the list">Apply to All</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Switch List Card -->
+            <div class="card switches-card">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title">Advice Switches to Scan</h2>
+                  <p class="card-sub">Supports ADV-SWM / ADV-SWP managed switches and standard L2/L3 Ethernet switches.</p>
+                </div>
+                <div class="head-actions">
+                  <button class="btn btn-xs btn-primary" id="btnAutoDiscover" title="Sweep selected subnets via ARP + SNMP to find Advice switches automatically">Auto-Discover</button>
+                  <button class="btn btn-xs btn-outline" id="btnBulkImport">+ Bulk Paste IPs</button>
+                  <button class="btn btn-xs btn-ink" id="btnAddSwitch">+ Add Switch</button>
+                </div>
+              </div>
+
+              <div class="switch-list" id="switchList">
+                <!-- Populated by JS -->
+              </div>
+
+              <!-- Quick Inline Add Bar -->
+              <div class="quick-add-bar">
+                <input id="qaHost" class="input mono" type="text" placeholder="Switch IP (e.g. 192.168.1.10)" />
+                <input id="qaName" class="input" type="text" placeholder="Friendly Name (e.g. SW-Rack-01)" />
+                <button class="btn btn-ink" id="btnQuickAdd">Add</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right Column: Hybrid IP Matching + Live Telemetry -->
+          <div class="col-side">
+            <!-- Hybrid IP Matcher Card -->
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title">IP-to-MAC Matching</h2>
+                  <p class="card-sub">Hybrid resolution matches switch MAC tables to device IPs &amp; hostnames.</p>
+                </div>
+                <button class="btn btn-xs btn-outline" id="btnRefreshSubnets" title="Re-detect PC network adapters">Refresh</button>
+              </div>
+
+              <div class="option-group">
+                <label class="toggle-row">
+                  <input type="checkbox" id="optLocalArp" checked />
+                  <div>
+                    <strong>Windows Local ARP Cache</strong>
+                    <span>Instant read of devices your PC already knows</span>
+                  </div>
+                </label>
+                <label class="toggle-row">
+                  <input type="checkbox" id="optActiveSweep" checked />
+                  <div>
+                    <strong>Active Subnet L2 ARP Sweep</strong>
+                    <span>Fast Win32 SendARP (finds devices even if ping is blocked)</span>
+                  </div>
+                </label>
+                <div class="subnet-box" id="subnetBox">
+                  <div class="subnet-list" id="subnetList"></div>
+                  <div class="custom-cidr-row">
+                    <input id="customCidr" class="input input-sm mono" type="text" placeholder="Extra CIDR (e.g. 10.10.20.0/24)" />
+                    <button class="btn btn-xs btn-outline" id="btnAddCidr">Add</button>
+                  </div>
+                </div>
+                <label class="toggle-row">
+                  <input type="checkbox" id="optResolveDns" checked />
+                  <div>
+                    <strong>Reverse DNS Hostnames</strong>
+                    <span>Resolve device names (PTR) for matched IP addresses</span>
+                  </div>
+                </label>
+              </div>
+
+              <!-- Optional Core Router ARP Source -->
+              <div class="router-box">
+                <label class="toggle-row router-head">
+                  <input type="checkbox" id="optRouterEnabled" />
+                  <div>
+                    <strong>Core Router / Gateway ARP Table</strong>
+                    <span>Recommended for multi-VLAN networks (FortiGate, Cisco, MikroTik, L3)</span>
+                  </div>
+                </label>
+                <div class="router-fields hidden" id="routerFields">
+                  <div class="grid-2">
+                    <div class="field">
+                      <label>Router / Gateway IP</label>
+                      <input id="rtrHost" class="input input-sm mono" type="text" placeholder="192.168.1.1" />
+                    </div>
+                    <div class="field">
+                      <label>Protocol</label>
+                      <select id="rtrProto" class="input input-sm">
+                        <option value="auto">Auto</option>
+                        <option value="snmp">SNMP</option>
+                        <option value="ssh">SSH</option>
+                        <option value="telnet">Telnet</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="grid-3">
+                    <div class="field">
+                      <label>SNMP Comm.</label>
+                      <input id="rtrComm" class="input input-sm mono" type="text" value="public" />
+                    </div>
+                    <div class="field">
+                      <label>Username</label>
+                      <input id="rtrUser" class="input input-sm mono" type="text" placeholder="admin" />
+                    </div>
+                    <div class="field">
+                      <label>Password</label>
+                      <input id="rtrPass" class="input input-sm mono" type="password" placeholder="••••" />
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="mini-settings">
+                <div class="field">
+                  <label>Uplink threshold (MACs/port)</label>
+                  <input id="optUplinkThresh" class="input input-sm mono" type="number" min="2" max="50" value="4" />
+                </div>
+                <div class="field">
+                  <label>Timeout (sec)</label>
+                  <input id="optTimeout" class="input input-sm mono" type="number" min="3" max="45" value="10" />
+                </div>
+              </div>
+            </div>
+
+            <!-- Live Hardware Telemetry Console -->
+            <div class="telemetry-card">
+              <div class="telemetry-head">
+                <div class="telemetry-title">
+                  <span class="status-led" id="telemetryLed"></span>
+                  SCAN TELEMETRY
+                </div>
+                <span class="telemetry-stage" id="telemetryStage">READY</span>
+              </div>
+              <div class="progress-track">
+                <div class="progress-fill" id="progressFill" style="width: 0%"></div>
+              </div>
+              <div class="telemetry-log" id="telemetryLog">
+                <div class="log-line muted">Add your Advice switches and click <strong>Scan Switches</strong>, or click <strong>Demo</strong> to explore a sample 3-switch rack.</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 2: PORT MAP & EXPORT ==================== -->
+      <section class="view" id="viewResults">
+        <!-- Empty State -->
+        <div class="empty-results" id="emptyResults">
+          <div class="empty-chassis">
+            <div class="empty-ports">
+              <span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+            </div>
+            <h3>No Switch Data Collected Yet</h3>
+            <p>Configure your Advice switches on the Setup tab and run a scan, or launch the interactive 3-switch Demo Network to inspect the faceplate visualizer and Excel report.</p>
+            <div class="empty-actions">
+              <button class="btn btn-ink" id="btnEmptyGoSetup">Configure Switches</button>
+              <button class="btn btn-primary" id="btnEmptyDemo">Launch 3-Switch Demo</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Populated Results Workspace -->
+        <div class="results-content hidden" id="resultsContent">
+          <!-- Demo Banner (if demo mode) -->
+          <div class="demo-banner hidden" id="demoBanner">
+            <span><strong>DEMO PREVIEW MODE</strong> &mdash; Showing 3 simulated Advice managed switches (ADV-SWM24P4X, ADV-SWM24G4C, ADV-SWM8P2F). You can click any port and export a real Excel workbook!</span>
+            <button class="btn btn-xs btn-ink" id="btnDemoToSetup">Scan Real Switches &rarr;</button>
+          </div>
+
+          <!-- KPI Ribbon -->
+          <div class="kpi-ribbon">
+            <div class="kpi-card">
+              <div class="kpi-label">SWITCHES ONLINE</div>
+              <div class="kpi-val" id="kpiSwitches">0 / 0</div>
+              <div class="kpi-sub" id="kpiSwitchesSub">&mdash;</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">ACTIVE PORTS</div>
+              <div class="kpi-val" id="kpiPorts">0 / 0</div>
+              <div class="kpi-sub" id="kpiPortsSub">0% utilized</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">IP MATCH RATE</div>
+              <div class="kpi-val" id="kpiMatch">0%</div>
+              <div class="kpi-sub" id="kpiMatchSub">0 of 0 MACs matched</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">TOTAL PoE DRAW</div>
+              <div class="kpi-val" id="kpiPoe">0.0 W</div>
+              <div class="kpi-sub" id="kpiPoeSub">0 powered ports</div>
+            </div>
+          </div>
+
+          <!-- Switch Selector Strip -->
+          <div class="switch-tabs" id="switchTabs"></div>
+
+          <!-- Interactive 1U Rack Switch Faceplate Visualizer -->
+          <div class="rack-unit hidden" id="rackUnit">
+            <div class="rack-ear left"><span></span><span></span></div>
+            <div class="rack-body">
+              <div class="rack-meta">
+                <div class="rack-brand-plate">
+                  <span class="rack-vendor">ADVICE</span>
+                  <span class="rack-model" id="rackModel">ADV-SWM24P4X</span>
+                  <span class="rack-proto" id="rackProto">SNMPv2c</span>
+                </div>
+                <div class="rack-specs" id="rackSpecs"></div>
+                <div class="rack-legend">
+                  <span><i class="led led-up"></i>Access</span>
+                  <span><i class="led led-poe"></i>PoE</span>
+                  <span><i class="led led-uplink"></i>Uplink</span>
+                  <span><i class="led led-down"></i>Empty</span>
+                </div>
+              </div>
+              <div class="rack-ports-wrap">
+                <div class="port-bank copper-bank" id="copperBank"></div>
+                <div class="port-bank sfp-bank hidden" id="sfpBank"></div>
+              </div>
+            </div>
+            <div class="rack-ear right"><span></span><span></span></div>
+          </div>
+
+          <!-- Selected Port Inspector Drawer (inline card) -->
+          <div class="port-inspector hidden" id="portInspector">
+            <div class="inspector-head">
+              <div class="inspector-title-group">
+                <span class="inspector-port-badge" id="inspPortName">Gi1/0/1</span>
+                <span class="inspector-desc" id="inspPortDesc">Port Description</span>
+                <span class="inspector-meta" id="inspPortMeta"></span>
+              </div>
+              <button class="btn btn-xs btn-outline" id="btnClearPortFilter">Show All Ports &times;</button>
+            </div>
+            <div class="inspector-body" id="inspPortBody"></div>
+          </div>
+
+          <!-- Master Port-by-Port Table Card -->
+          <div class="card table-card">
+            <div class="table-toolbar">
+              <div class="search-wrap">
+                <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="7" cy="7" r="4.8"/><path d="M10.7 10.7L14 14" stroke-linecap="round"/></svg>
+                <input id="tableSearch" class="search-input" type="text" placeholder="Filter by IP, MAC, hostname, vendor, port, VLAN, switch..." />
+                <button class="search-clear hidden" id="btnClearSearch">&times;</button>
+              </div>
+
+              <div class="filter-pills">
+                <button class="pill active" data-filter="connected">Connected Devices</button>
+                <button class="pill" data-filter="all">All Ports (1&ndash;N)</button>
+                <button class="pill" data-filter="unmatched">Unmatched MACs</button>
+              </div>
+
+              <label class="compact-toggle" title="Collapse uplink ports with many MACs into a single summary row">
+                <input type="checkbox" id="chkCollapseUplinks" checked />
+                <span>Collapse Uplinks</span>
+              </label>
+
+              <div class="row-counter" id="rowCounter">0 rows</div>
+            </div>
+
+            <div class="table-scroll">
+              <table class="port-table">
+                <thead>
+                  <tr>
+                    <th>Port</th>
+                    <th>IP Address</th>
+                    <th>Device</th>
+                    <th>Manufacturer</th>
+                    <th>Model / Type</th>
+                    <th>MAC Address</th>
+                    <th>Speed / PoE</th>
+                    <th>LLDP / Notes</th>
+                  </tr>
+                </thead>
+                <tbody id="portTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Port Hover Tooltip -->
+  <div class="port-tooltip hidden" id="portTooltip"></div>
+
+  <!-- Switch Edit Modal -->
+  <div class="modal-backdrop hidden" id="switchModal">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="modalTitle">Edit Switch</h3>
+        <button class="btn-icon" id="btnCloseModal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="grid-2">
+          <div class="field">
+            <label>Switch Name</label>
+            <input id="mName" class="input" type="text" placeholder="SW-Core-01" />
+          </div>
+          <div class="field">
+            <label>Management IP / Hostname *</label>
+            <input id="mHost" class="input mono" type="text" placeholder="192.168.1.10" />
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label>Connection Protocol</label>
+            <select id="mProto" class="input">
+              <option value="auto">Auto (SNMP &rarr; SSH &rarr; Telnet)</option>
+              <option value="snmp">SNMP</option>
+              <option value="ssh">SSH (CLI)</option>
+              <option value="telnet">Telnet (CLI)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>SNMP Version</label>
+            <select id="mSnmpVer" class="input">
+              <option value="2c">SNMP v2c</option>
+              <option value="1">SNMP v1</option>
+              <option value="3">SNMP v3 (AuthPriv)</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid-3">
+          <div class="field">
+            <label>Username (SSH/Telnet)</label>
+            <input id="mUser" class="input mono" type="text" placeholder="admin" />
+          </div>
+          <div class="field">
+            <label>Password</label>
+            <input id="mPass" class="input mono" type="password" />
+          </div>
+          <div class="field">
+            <label>Enable Password (opt.)</label>
+            <input id="mEnablePass" class="input mono" type="password" placeholder="Optional" />
+          </div>
+        </div>
+        <div class="grid-2" id="mSnmpV2Group">
+          <div class="field">
+            <label>SNMP Community String</label>
+            <input id="mCommunity" class="input mono" type="text" value="public" />
+          </div>
+          <div class="field">
+            <label>Custom Ports (SNMP / SSH / Telnet)</label>
+            <div class="grid-3">
+              <input id="mSnmpPort" class="input mono" type="number" placeholder="161" />
+              <input id="mSshPort" class="input mono" type="number" placeholder="22" />
+              <input id="mTelnetPort" class="input mono" type="number" placeholder="23" />
+            </div>
+          </div>
+        </div>
+        <div class="snmpv3-box hidden" id="mSnmpV3Group">
+          <div class="grid-3">
+            <div class="field">
+              <label>SNMPv3 User</label>
+              <input id="mV3User" class="input mono" type="text" />
+            </div>
+            <div class="field">
+              <label>Auth Proto</label>
+              <select id="mV3Auth" class="input">
+                <option value="SHA">SHA</option>
+                <option value="MD5">MD5</option>
+                <option value="SHA256">SHA256</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Auth Key</label>
+              <input id="mV3AuthKey" class="input mono" type="password" />
+            </div>
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label>Privacy Proto</label>
+              <select id="mV3Priv" class="input">
+                <option value="AES">AES</option>
+                <option value="DES">DES</option>
+                <option value="AES256">AES256</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Privacy Key</label>
+              <input id="mV3PrivKey" class="input mono" type="password" />
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-outline" id="btnCancelModal">Cancel</button>
+        <button class="btn btn-primary" id="btnSaveModal">Save Switch</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Bulk Import Modal -->
+  <div class="modal-backdrop hidden" id="bulkModal">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>Bulk Paste Advice Switches</h3>
+        <button class="btn-icon" id="btnCloseBulk">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="card-sub" style="margin-bottom:10px">Paste one switch per line: <code>IP</code> or <code>IP, Friendly Name</code>. Default credentials will be applied automatically.</p>
+        <textarea id="bulkText" class="input mono bulk-textarea" rows="8" placeholder="192.168.1.10, SW-Core-01&#10;192.168.1.11, SW-Floor2-PoE&#10;192.168.1.12, SW-Gate-Cam"></textarea>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-outline" id="btnCancelBulk">Cancel</button>
+        <button class="btn btn-primary" id="btnDoBulk">Add Switches</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification Container -->
+  <div class="toast-stack" id="toastStack"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

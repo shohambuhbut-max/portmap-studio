@@ -1,0 +1,11 @@
+# Built binaries & generated reports
+AdvicePortMap.exe
+*.xlsx
+advice-portmap-profiles.json
+live_test_summary.json
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

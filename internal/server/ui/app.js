@@ -1,0 +1,1231 @@
+(() => {
+  "use strict";
+
+  const state = {
+    view: "setup",
+    switches: [],
+    subnets: [],
+    selectedSubnets: new Set(),
+    profiles: [],
+    scanning: false,
+    summary: null,
+    selectedSwitchId: "ALL",
+    selectedPortName: null,
+    tableFilter: "connected", // connected | all | unmatched
+    searchQuery: "",
+    collapseUplinks: true,
+    editingSwitchIdx: -1,
+    testStatus: {}, // id -> { state, msg }
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  // ==================== INITIALIZATION ====================
+  async function init() {
+    bindEvents();
+    connectSSE();
+    await Promise.all([loadSubnets(), loadProfiles(), loadExistingResults()]);
+    renderSwitchList();
+    updateBadges();
+  }
+
+  function bindEvents() {
+    // View tabs
+    $("tabSetup").addEventListener("click", () => switchView("setup"));
+    $("tabResults").addEventListener("click", () => switchView("results"));
+    $("btnEmptyGoSetup").addEventListener("click", () => switchView("setup"));
+    $("btnDemoToSetup").addEventListener("click", () => switchView("setup"));
+
+    // Demo buttons
+    $("btnLoadDemo").addEventListener("click", loadDemoData);
+    $("btnEmptyDemo").addEventListener("click", loadDemoData);
+
+    // Scan CTA
+    $("btnScanNow").addEventListener("click", () => {
+      if (state.scanning) cancelScan();
+      else startScan();
+    });
+
+    // Export popover
+    $("btnExportMenu").addEventListener("click", (e) => {
+      e.stopPropagation();
+      const hasData = !!state.summary;
+      $("exportReadyPane").classList.toggle("hidden", !hasData);
+      $("exportEmptyPane").classList.toggle("hidden", hasData);
+      $("exportPopover").classList.toggle("hidden");
+    });
+    document.addEventListener("click", (e) => {
+      if (!$("exportPopover").contains(e.target) && !$("btnExportMenu").contains(e.target)) {
+        $("exportPopover").classList.add("hidden");
+      }
+    });
+    $("btnDoExportSave").addEventListener("click", () => exportExcel(false));
+    $("btnDoExportQuick").addEventListener("click", () => exportExcel(true));
+    $("btnPopScanNow").addEventListener("click", () => {
+      $("exportPopover").classList.add("hidden");
+      startScan();
+    });
+    $("btnPopDemo").addEventListener("click", () => {
+      $("exportPopover").classList.add("hidden");
+      loadDemoData();
+    });
+
+    // Defaults & Switches
+    $("btnApplyDefaults").addEventListener("click", applyDefaultsToAll);
+    $("btnAutoDiscover").addEventListener("click", autoDiscoverSwitches);
+    $("btnAddSwitch").addEventListener("click", () => openSwitchModal(-1));
+    $("btnQuickAdd").addEventListener("click", quickAddSwitch);
+    $("qaHost").addEventListener("keydown", (e) => { if (e.key === "Enter") quickAddSwitch(); });
+    $("qaName").addEventListener("keydown", (e) => { if (e.key === "Enter") quickAddSwitch(); });
+
+    // Profiles
+    $("btnSaveProfile").addEventListener("click", saveCurrentProfile);
+    $("profileSelect").addEventListener("change", onProfileSelected);
+    $("btnDeleteProfile").addEventListener("click", deleteSelectedProfile);
+
+    // Subnets & Router
+    $("btnRefreshSubnets").addEventListener("click", loadSubnets);
+    $("btnAddCidr").addEventListener("click", addCustomCidr);
+    $("customCidr").addEventListener("keydown", (e) => { if (e.key === "Enter") addCustomCidr(); });
+    $("optActiveSweep").addEventListener("change", (e) => {
+      $("subnetBox").style.opacity = e.target.checked ? "1" : "0.45";
+    });
+    $("optRouterEnabled").addEventListener("change", (e) => {
+      $("routerFields").classList.toggle("hidden", !e.target.checked);
+    });
+
+    // Switch Edit Modal
+    $("mSnmpVer").addEventListener("change", toggleSnmpV3Fields);
+    $("btnCloseModal").addEventListener("click", closeSwitchModal);
+    $("btnCancelModal").addEventListener("click", closeSwitchModal);
+    $("btnSaveModal").addEventListener("click", saveSwitchFromModal);
+
+    // Bulk Import Modal
+    $("btnBulkImport").addEventListener("click", () => {
+      $("bulkText").value = "";
+      $("bulkModal").classList.remove("hidden");
+      $("bulkText").focus();
+    });
+    $("btnCloseBulk").addEventListener("click", () => $("bulkModal").classList.add("hidden"));
+    $("btnCancelBulk").addEventListener("click", () => $("bulkModal").classList.add("hidden"));
+    $("btnDoBulk").addEventListener("click", importBulkSwitches);
+
+    // Results Table Controls
+    $("tableSearch").addEventListener("input", (e) => {
+      state.searchQuery = e.target.value.trim();
+      $("btnClearSearch").classList.toggle("hidden", !state.searchQuery);
+      renderPortTable();
+    });
+    $("btnClearSearch").addEventListener("click", () => {
+      $("tableSearch").value = "";
+      state.searchQuery = "";
+      $("btnClearSearch").classList.add("hidden");
+      renderPortTable();
+    });
+    document.querySelectorAll(".filter-pills .pill").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".filter-pills .pill").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        state.tableFilter = btn.dataset.filter;
+        renderPortTable();
+      });
+    });
+    $("chkCollapseUplinks").addEventListener("change", (e) => {
+      state.collapseUplinks = e.target.checked;
+      renderPortTable();
+    });
+    $("btnClearPortFilter").addEventListener("click", () => {
+      state.selectedPortName = null;
+      renderRackVisualizer();
+      renderPortInspector();
+      renderPortTable();
+    });
+  }
+
+  function switchView(v) {
+    state.view = v;
+    $("tabSetup").classList.toggle("active", v === "setup");
+    $("tabResults").classList.toggle("active", v === "results");
+    $("viewSetup").classList.toggle("active", v === "setup");
+    $("viewResults").classList.toggle("active", v === "results");
+  }
+
+  function updateBadges() {
+    $("badgeSwitchCount").textContent = String(state.switches.length);
+    const devCount = state.summary ? (state.summary.accessDevices || state.summary.totalDevices) : 0;
+    $("badgeDeviceCount").textContent = String(devCount);
+    $("btnExportMenu").style.opacity = state.summary ? "1" : "0.72";
+  }
+
+  // ==================== SUBNETS & PROFILES ====================
+  async function loadSubnets() {
+    try {
+      const res = await fetch("/api/subnets");
+      const list = (await res.json()) || [];
+      state.subnets = list;
+      state.selectedSubnets.clear();
+      list.forEach((s) => state.selectedSubnets.add(s.cidr));
+      renderSubnets();
+    } catch (err) {
+      console.error(err);
+    }
+  }
+
+  function renderSubnets() {
+    const el = $("subnetList");
+    if (!state.subnets.length) {
+      el.innerHTML = `<div class="subnet-meta">No local IPv4 subnets detected. Add a CIDR below.</div>`;
+      return;
+    }
+    el.innerHTML = state.subnets
+      .map((s) => {
+        const checked = state.selectedSubnets.has(s.cidr) ? "checked" : "";
+        return `
+          <div class="subnet-item">
+            <label>
+              <input type="checkbox" data-cidr="${esc(s.cidr)}" ${checked} />
+              <span class="mono"><strong>${esc(s.cidr)}</strong></span>
+            </label>
+            <span class="subnet-meta">${esc(s.interfaceName)} &bull; ${s.hostCount} hosts</span>
+          </div>`;
+      })
+      .join("");
+    el.querySelectorAll("input[type=checkbox]").forEach((cb) => {
+      cb.addEventListener("change", () => {
+        if (cb.checked) state.selectedSubnets.add(cb.dataset.cidr);
+        else state.selectedSubnets.delete(cb.dataset.cidr);
+      });
+    });
+  }
+
+  function addCustomCidr() {
+    const raw = $("customCidr").value.trim();
+    if (!raw) return;
+    const cidr = raw.includes("/") ? raw : raw + "/24";
+    if (!state.subnets.some((s) => s.cidr === cidr)) {
+      state.subnets.push({ interfaceName: "Custom", localIp: "", cidr, hostCount: 254 });
+    }
+    state.selectedSubnets.add(cidr);
+    $("customCidr").value = "";
+    renderSubnets();
+  }
+
+  async function loadProfiles() {
+    try {
+      const res = await fetch("/api/profiles");
+      state.profiles = (await res.json()) || [];
+      renderProfileSelect();
+    } catch (_) {}
+  }
+
+  function renderProfileSelect() {
+    const sel = $("profileSelect");
+    const prev = sel.value;
+    sel.innerHTML = `<option value="">Load Profile (${state.profiles.length})...</option>` +
+      state.profiles.map((p) => `<option value="${esc(p.name)}">${esc(p.name)} (${p.switches.length} sw)</option>`).join("");
+    if (prev && state.profiles.some((p) => p.name === prev)) sel.value = prev;
+    $("btnDeleteProfile").classList.toggle("hidden", !sel.value);
+  }
+
+  async function saveCurrentProfile() {
+    if (!state.switches.length) {
+      toast("Add at least one switch before saving a profile.", "err");
+      return;
+    }
+    const name = prompt("Enter a site profile name (saved in portable JSON next to the app):", $("profileSelect").value || "Main Office");
+    if (!name || !name.trim()) return;
+    try {
+      const payload = {
+        name: name.trim(),
+        switches: state.switches,
+        options: buildScanOptions(),
+      };
+      const res = await fetch("/api/profiles", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      state.profiles = await res.json();
+      renderProfileSelect();
+      $("profileSelect").value = name.trim();
+      $("btnDeleteProfile").classList.remove("hidden");
+      toast(`Profile "${name.trim()}" saved.`, "ok");
+    } catch (err) {
+      toast("Failed to save profile: " + err.message, "err");
+    }
+  }
+
+  function onProfileSelected() {
+    const name = $("profileSelect").value;
+    $("btnDeleteProfile").classList.toggle("hidden", !name);
+    if (!name) return;
+    const prof = state.profiles.find((p) => p.name === name);
+    if (!prof) return;
+    state.switches = JSON.parse(JSON.stringify(prof.switches || []));
+    if (prof.options) {
+      $("optLocalArp").checked = !!prof.options.useLocalArp;
+      $("optActiveSweep").checked = !!prof.options.activeArpSweep;
+      $("optResolveDns").checked = !!prof.options.resolveDns;
+      if (prof.options.uplinkThreshold) $("optUplinkThresh").value = prof.options.uplinkThreshold;
+      if (prof.options.timeoutSeconds) $("optTimeout").value = prof.options.timeoutSeconds;
+      if (prof.options.routerArp) {
+        const r = prof.options.routerArp;
+        $("optRouterEnabled").checked = !!r.enabled;
+        $("routerFields").classList.toggle("hidden", !r.enabled);
+        $("rtrHost").value = r.host || "";
+        $("rtrProto").value = r.protocol || "auto";
+        $("rtrComm").value = r.snmpCommunity || "public";
+        $("rtrUser").value = r.username || "";
+        $("rtrPass").value = r.password || "";
+      }
+    }
+    renderSwitchList();
+    updateBadges();
+    toast(`Loaded profile "${prof.name}" (${state.switches.length} switches).`, "ok");
+  }
+
+  async function deleteSelectedProfile() {
+    const name = $("profileSelect").value;
+    if (!name) return;
+    if (!confirm(`Delete saved profile "${name}"?`)) return;
+    const res = await fetch(`/api/profiles?name=${encodeURIComponent(name)}`, { method: "DELETE" });
+    state.profiles = await res.json();
+    $("profileSelect").value = "";
+    renderProfileSelect();
+    toast(`Deleted profile "${name}".`, "ok");
+  }
+
+  // ==================== SWITCH ROSTER MANAGEMENT ====================
+  function getDefaultCreds() {
+    return {
+      protocol: $("defProto").value || "auto",
+      username: $("defUser").value.trim() || "admin",
+      password: $("defPass").value,
+      snmpVersion: "2c",
+      snmpCommunity: $("defCommunity").value.trim() || "public",
+    };
+  }
+
+  async function autoDiscoverSwitches() {
+    const btn = $("btnAutoDiscover");
+    const subnets = Array.from(state.selectedSubnets);
+    if (!subnets.length) {
+      toast("Select or add at least one subnet on the right to Auto-Discover switches.", "err");
+      return;
+    }
+    const d = getDefaultCreds();
+    btn.disabled = true;
+    btn.textContent = "Discovering...";
+    appendLog(nowTime(), "info", `Auto-discovering Advice switches on ${subnets.join(", ")} (SNMP: ${d.snmpCommunity})...`);
+    try {
+      const res = await fetch("/api/discover-switches", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ subnets, community: d.snmpCommunity }),
+      });
+      const found = (await res.json()) || [];
+      let added = 0;
+      for (const sw of found) {
+        if (state.switches.some((x) => x.host === sw.host)) continue;
+        state.switches.push({
+          id: "sw-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6) + added,
+          name: sw.name || `ADV-${sw.host.split(".").pop()}`,
+          host: sw.host,
+          protocol: d.protocol,
+          username: d.username,
+          password: d.password,
+          snmpVersion: "2c",
+          snmpCommunity: d.snmpCommunity,
+        });
+        state.testStatus[state.switches[state.switches.length - 1].id] = {
+          state: "ok",
+          msg: `${sw.model}${sw.location ? " • " + sw.location : ""}`,
+        };
+        added++;
+      }
+      renderSwitchList();
+      updateBadges();
+      if (found.length === 0) {
+        appendLog(nowTime(), "warn", "No SNMP switches discovered on selected subnets. Try adding the switch management subnet (e.g. 192.168.66.0/24).");
+        toast("No switches found on selected subnets. Add the management CIDR on the right.", "err");
+      } else {
+        appendLog(nowTime(), "ok", `Auto-discovered ${found.length} switch(es) (${added} newly added).`);
+        toast(`Discovered ${found.length} switch(es)! (${added} added)`, "ok");
+      }
+    } catch (err) {
+      toast("Auto-discover failed: " + err.message, "err");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Auto-Discover";
+    }
+  }
+
+  function applyDefaultsToAll() {
+    const d = getDefaultCreds();
+    state.switches.forEach((s) => {
+      s.protocol = d.protocol;
+      s.username = d.username;
+      s.password = d.password;
+      s.snmpCommunity = d.snmpCommunity;
+    });
+    renderSwitchList();
+    toast(`Applied default credentials to ${state.switches.length} switch(es).`, "ok");
+  }
+
+  function quickAddSwitch() {
+    const host = $("qaHost").value.trim();
+    if (!host) {
+      $("qaHost").focus();
+      return;
+    }
+    const name = $("qaName").value.trim() || `ADV-${host.split(".").pop()}`;
+    const d = getDefaultCreds();
+    state.switches.push({
+      id: "sw-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
+      name,
+      host,
+      protocol: d.protocol,
+      username: d.username,
+      password: d.password,
+      snmpVersion: d.snmpVersion,
+      snmpCommunity: d.snmpCommunity,
+    });
+    $("qaHost").value = "";
+    $("qaName").value = "";
+    $("qaHost").focus();
+    renderSwitchList();
+    updateBadges();
+  }
+
+  function importBulkSwitches() {
+    const lines = $("bulkText").value.split(/\r?\n/);
+    const d = getDefaultCreds();
+    let added = 0;
+    for (const raw of lines) {
+      const line = raw.trim();
+      if (!line || line.startsWith("#")) continue;
+      const parts = line.split(/[,\t;]+/).map((p) => p.trim());
+      const host = parts[0];
+      if (!host) continue;
+      const name = parts[1] || `ADV-${host.split(".").pop()}`;
+      state.switches.push({
+        id: "sw-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6) + added,
+        name,
+        host,
+        protocol: d.protocol,
+        username: d.username,
+        password: d.password,
+        snmpVersion: d.snmpVersion,
+        snmpCommunity: d.snmpCommunity,
+      });
+      added++;
+    }
+    $("bulkModal").classList.add("hidden");
+    renderSwitchList();
+    updateBadges();
+    if (added > 0) toast(`Added ${added} switch(es).`, "ok");
+  }
+
+  function renderSwitchList() {
+    const list = $("switchList");
+    if (!state.switches.length) {
+      list.innerHTML = `
+        <div class="switch-empty">
+          <strong>No switches added yet.</strong><br/>
+          Enter a switch IP below, use <strong>Bulk Paste IPs</strong>, or click <strong>Demo</strong> in the top bar to preview immediately.
+        </div>`;
+      return;
+    }
+    list.innerHTML = state.switches
+      .map((s, idx) => {
+        const ts = state.testStatus[s.id] || {};
+        const ledCls = ts.state || "";
+        const msgCls = ts.state === "ok" ? "ok" : ts.state === "err" ? "err" : "";
+        const msg = ts.msg || (s.snmpVersion === "3" ? `SNMPv3 (${s.snmpv3User || "—"})` : `Comm: ${s.snmpCommunity || "public"} • User: ${s.username || "admin"}`);
+        return `
+          <div class="switch-row">
+            <span class="sw-led ${ledCls}"></span>
+            <div class="sw-name" title="${esc(s.name)}">${esc(s.name)}</div>
+            <div class="sw-host">${esc(s.host)}</div>
+            <div class="sw-proto">${esc(s.protocol || "auto")}</div>
+            <div class="sw-test-msg ${msgCls}" title="${esc(msg)}">${esc(msg)}</div>
+            <div class="sw-actions">
+              <button class="btn btn-xs btn-outline" data-act="test" data-idx="${idx}">Test</button>
+              <button class="btn btn-xs btn-outline" data-act="edit" data-idx="${idx}">Edit</button>
+              <button class="btn btn-xs btn-ghost-danger" data-act="del" data-idx="${idx}">&times;</button>
+            </div>
+          </div>`;
+      })
+      .join("");
+
+    list.querySelectorAll("button[data-act]").forEach((btn) => {
+      const idx = Number(btn.dataset.idx);
+      const act = btn.dataset.act;
+      btn.addEventListener("click", () => {
+        if (act === "test") testSingleSwitch(idx);
+        else if (act === "edit") openSwitchModal(idx);
+        else if (act === "del") {
+          state.switches.splice(idx, 1);
+          renderSwitchList();
+          updateBadges();
+        }
+      });
+    });
+  }
+
+  async function testSingleSwitch(idx) {
+    const sw = state.switches[idx];
+    if (!sw) return;
+    state.testStatus[sw.id] = { state: "testing", msg: "Connecting..." };
+    renderSwitchList();
+    try {
+      const res = await fetch("/api/test-switch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(sw),
+      });
+      const data = await res.json();
+      if (data.ok) {
+        state.testStatus[sw.id] = { state: "ok", msg: `${data.protocol}: ${data.info}` };
+        toast(`${sw.name}: Connected via ${data.protocol}`, "ok");
+      } else {
+        state.testStatus[sw.id] = { state: "err", msg: data.error || "Connection failed" };
+        toast(`${sw.name}: ${data.error || "Connection failed"}`, "err");
+      }
+    } catch (err) {
+      state.testStatus[sw.id] = { state: "err", msg: err.message };
+    }
+    renderSwitchList();
+  }
+
+  // Modal helpers
+  function openSwitchModal(idx) {
+    state.editingSwitchIdx = idx;
+    const d = getDefaultCreds();
+    const sw = idx >= 0 ? state.switches[idx] : {
+      name: "", host: "", protocol: d.protocol, username: d.username, password: d.password,
+      enablePassword: "", snmpVersion: "2c", snmpCommunity: d.snmpCommunity,
+    };
+    $("modalTitle").textContent = idx >= 0 ? `Edit Switch — ${sw.name || sw.host}` : "Add Advice Switch";
+    $("mName").value = sw.name || "";
+    $("mHost").value = sw.host || "";
+    $("mProto").value = sw.protocol || "auto";
+    $("mSnmpVer").value = sw.snmpVersion || "2c";
+    $("mUser").value = sw.username || "";
+    $("mPass").value = sw.password || "";
+    $("mEnablePass").value = sw.enablePassword || "";
+    $("mCommunity").value = sw.snmpCommunity || "public";
+    $("mSnmpPort").value = sw.snmpPort || "";
+    $("mSshPort").value = sw.sshPort || "";
+    $("mTelnetPort").value = sw.telnetPort || "";
+    $("mV3User").value = sw.snmpv3User || "";
+    $("mV3Auth").value = sw.snmpv3Auth || "SHA";
+    $("mV3AuthKey").value = sw.snmpv3AuthKey || "";
+    $("mV3Priv").value = sw.snmpv3Priv || "AES";
+    $("mV3PrivKey").value = sw.snmpv3PrivKey || "";
+    toggleSnmpV3Fields();
+    $("switchModal").classList.remove("hidden");
+    $("mHost").focus();
+  }
+
+  function closeSwitchModal() { $("switchModal").classList.add("hidden"); }
+
+  function toggleSnmpV3Fields() {
+    const isV3 = $("mSnmpVer").value === "3";
+    $("mSnmpV3Group").classList.toggle("hidden", !isV3);
+  }
+
+  function saveSwitchFromModal() {
+    const host = $("mHost").value.trim();
+    if (!host) {
+      toast("Switch IP / Hostname is required.", "err");
+      return;
+    }
+    const item = {
+      id: state.editingSwitchIdx >= 0 ? state.switches[state.editingSwitchIdx].id : "sw-" + Date.now(),
+      name: $("mName").value.trim() || `ADV-${host.split(".").pop()}`,
+      host,
+      protocol: $("mProto").value,
+      snmpVersion: $("mSnmpVer").value,
+      username: $("mUser").value.trim(),
+      password: $("mPass").value,
+      enablePassword: $("mEnablePass").value,
+      snmpCommunity: $("mCommunity").value.trim(),
+      snmpPort: Number($("mSnmpPort").value) || 0,
+      sshPort: Number($("mSshPort").value) || 0,
+      telnetPort: Number($("mTelnetPort").value) || 0,
+      snmpv3User: $("mV3User").value.trim(),
+      snmpv3Auth: $("mV3Auth").value,
+      snmpv3AuthKey: $("mV3AuthKey").value,
+      snmpv3Priv: $("mV3Priv").value,
+      snmpv3PrivKey: $("mV3PrivKey").value,
+    };
+    if (state.editingSwitchIdx >= 0) state.switches[state.editingSwitchIdx] = item;
+    else state.switches.push(item);
+    closeSwitchModal();
+    renderSwitchList();
+    updateBadges();
+  }
+
+  // ==================== SCAN EXECUTION & SSE ====================
+  function buildScanOptions() {
+    return {
+      subnets: Array.from(state.selectedSubnets),
+      useLocalArp: $("optLocalArp").checked,
+      activeArpSweep: $("optActiveSweep").checked,
+      resolveDns: $("optResolveDns").checked,
+      uplinkThreshold: Math.max(2, Number($("optUplinkThresh").value) || 4),
+      timeoutSeconds: Math.max(3, Number($("optTimeout").value) || 10),
+      routerArp: {
+        enabled: $("optRouterEnabled").checked,
+        host: $("rtrHost").value.trim(),
+        protocol: $("rtrProto").value,
+        snmpCommunity: $("rtrComm").value.trim(),
+        username: $("rtrUser").value.trim(),
+        password: $("rtrPass").value,
+      },
+    };
+  }
+
+  function connectSSE() {
+    const es = new EventSource("/api/scan/events");
+    es.onmessage = (evt) => {
+      try {
+        const ev = JSON.parse(evt.data);
+        if (ev.type === "log") {
+          appendLog(ev.timestamp, ev.level || "info", ev.message);
+        } else if (ev.type === "progress") {
+          setProgress(ev.percent, ev.stage);
+        } else if (ev.type === "complete" && ev.summary) {
+          setScanningUI(false);
+          setProgress(100, "COMPLETE");
+          $("telemetryLed").className = "status-led ok";
+          applySummary(ev.summary);
+          switchView("results");
+          toast(`Scan finished: ${ev.summary.matchedDevices}/${ev.summary.totalDevices} MACs matched to IPs.`, "ok");
+        }
+      } catch (_) {}
+    };
+  }
+
+  async function startScan() {
+    if (!state.switches.length) {
+      toast("Add at least one Advice switch first (or click Demo to preview).", "err");
+      switchView("setup");
+      return;
+    }
+    switchView("setup");
+    clearLog();
+    setScanningUI(true);
+    setProgress(3, "INITIALIZING");
+    appendLog(nowTime(), "info", `Launching scan for ${state.switches.length} switch(es)...`);
+
+    try {
+      const res = await fetch("/api/scan", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ switches: state.switches, options: buildScanOptions() }),
+      });
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.error || "Failed to start scan");
+      }
+    } catch (err) {
+      setScanningUI(false);
+      appendLog(nowTime(), "err", err.message);
+      toast(err.message, "err");
+    }
+  }
+
+  async function cancelScan() {
+    await fetch("/api/scan/cancel", { method: "POST" });
+    appendLog(nowTime(), "warn", "Cancellation requested...");
+  }
+
+  function setScanningUI(active) {
+    state.scanning = active;
+    const btn = $("btnScanNow");
+    btn.classList.toggle("scanning", active);
+    $("scanBtnText").textContent = active ? "Stop Scan" : "Scan Switches";
+    $("telemetryLed").className = active ? "status-led active" : "status-led";
+  }
+
+  function setProgress(pct, stage) {
+    $("progressFill").style.width = `${Math.min(100, Math.max(0, pct || 0))}%`;
+    if (stage) $("telemetryStage").textContent = stage;
+  }
+
+  function clearLog() { $("telemetryLog").innerHTML = ""; }
+
+  function appendLog(ts, level, msg) {
+    const el = $("telemetryLog");
+    const div = document.createElement("div");
+    div.className = `log-line ${level}`;
+    div.innerHTML = `<span class="ts">[${esc(ts)}]</span>${esc(msg)}`;
+    el.appendChild(div);
+    el.scrollTop = el.scrollHeight;
+  }
+
+  async function loadDemoData() {
+    try {
+      const res = await fetch("/api/demo", { method: "POST" });
+      const sum = await res.json();
+      applySummary(sum);
+      switchView("results");
+      toast("Loaded 3-switch Advice Demo Network. Click any port or Export Excel!", "ok");
+    } catch (err) {
+      toast("Failed to load demo: " + err.message, "err");
+    }
+  }
+
+  async function loadExistingResults() {
+    try {
+      const res = await fetch("/api/results");
+      const data = await res.json();
+      if (data.summary) applySummary(data.summary);
+    } catch (_) {}
+  }
+
+  // ==================== RESULTS, VISUALIZER & TABLE ====================
+  function applySummary(sum) {
+    state.summary = sum;
+    state.selectedPortName = null;
+    // Show sectioned All-Switches table by default when multiple switches exist; click any switch tab for its 1U rack faceplate!
+    const okList = (sum.switches || []).filter((s) => s.success);
+    state.selectedSwitchId = okList.length === 1 ? okList[0].id : "ALL";
+
+    $("emptyResults").classList.add("hidden");
+    $("resultsContent").classList.remove("hidden");
+    $("demoBanner").classList.toggle("hidden", !sum.isDemo);
+
+    renderKPIs();
+    renderSwitchTabs();
+    renderRackVisualizer();
+    renderPortInspector();
+    renderPortTable();
+    updateBadges();
+  }
+
+  function renderKPIs() {
+    const s = state.summary;
+    if (!s) return;
+    $("kpiSwitches").textContent = `${s.successCount} / ${s.totalSwitches}`;
+    $("kpiSwitchesSub").textContent = s.failedCount > 0 ? `${s.failedCount} failed` : `Completed in ${(s.durationMs / 1000).toFixed(1)}s`;
+
+    $("kpiPorts").textContent = `${s.activePorts} / ${s.totalPorts}`;
+    const util = s.totalPorts > 0 ? Math.round((s.activePorts * 100) / s.totalPorts) : 0;
+    $("kpiPortsSub").textContent = `${util}% ports active`;
+
+    const accDev = s.accessDevices || 0;
+    const accMatched = s.accessMatched || 0;
+    const pct = accDev > 0
+      ? Math.round((accMatched * 100) / accDev)
+      : (s.totalDevices > 0 ? Math.round((s.matchedDevices * 100) / s.totalDevices) : 0);
+    $("kpiMatch").textContent = `${pct}%`;
+    $("kpiMatchSub").textContent = accDev > 0
+      ? `${accMatched}/${accDev} access devices matched (${s.arpCacheSize} ARP)`
+      : `${s.matchedDevices} of ${s.totalDevices} MACs matched (${s.arpCacheSize} ARP)`;
+
+    let totalW = 0, poePorts = 0;
+    (s.switches || []).forEach((sw) => {
+      totalW += sw.totalPoeWatts || 0;
+      poePorts += sw.poePorts || 0;
+    });
+    $("kpiPoe").textContent = `${totalW.toFixed(1)} W`;
+    $("kpiPoeSub").textContent = `${poePorts} PoE active port(s)`;
+  }
+
+  function renderSwitchTabs() {
+    const s = state.summary;
+    const el = $("switchTabs");
+    const allCls = state.selectedSwitchId === "ALL" ? "active" : "";
+    let html = `
+      <div class="sw-tab ${allCls}" data-sw="ALL">
+        <div>
+          <div class="sw-tab-title">All Switches (${s.switches.length})</div>
+          <div class="sw-tab-meta">${s.totalDevices} devices &bull; ${s.totalPorts} ports</div>
+        </div>
+      </div>`;
+
+    s.switches.forEach((sw) => {
+      const act = state.selectedSwitchId === sw.id ? "active" : "";
+      const errCls = sw.success ? "" : "sw-tab-err";
+      const led = sw.success ? "ok" : "err";
+      const meta = sw.success
+        ? `${sw.host} • ${sw.activePorts}/${sw.totalPorts} up • ${sw.protocolUsed}`
+        : `${sw.host} • FAILED`;
+      html += `
+        <div class="sw-tab ${act} ${errCls}" data-sw="${esc(sw.id)}">
+          <span class="sw-led ${led}"></span>
+          <div>
+            <div class="sw-tab-title">${esc(sw.name)}</div>
+            <div class="sw-tab-meta">${esc(meta)}</div>
+          </div>
+        </div>`;
+    });
+
+    el.innerHTML = html;
+    el.querySelectorAll(".sw-tab").forEach((tab) => {
+      tab.addEventListener("click", () => {
+        state.selectedSwitchId = tab.dataset.sw;
+        state.selectedPortName = null;
+        renderSwitchTabs();
+        renderRackVisualizer();
+        renderPortInspector();
+        renderPortTable();
+      });
+    });
+  }
+
+  function getSelectedSwitch() {
+    if (!state.summary || state.selectedSwitchId === "ALL") return null;
+    return state.summary.switches.find((sw) => sw.id === state.selectedSwitchId) || null;
+  }
+
+  function renderRackVisualizer() {
+    const sw = getSelectedSwitch();
+    const rack = $("rackUnit");
+    if (!sw || !sw.success || !sw.ports || !sw.ports.length) {
+      rack.classList.add("hidden");
+      return;
+    }
+    rack.classList.remove("hidden");
+
+    $("rackModel").textContent = sw.model || sw.name;
+    $("rackProto").textContent = sw.protocolUsed || "SNMP";
+    $("rackSpecs").innerHTML = `
+      <span>IP: <b>${esc(sw.host)}</b></span>
+      ${sw.firmware ? `<span>FW: <b>${esc(sw.firmware)}</b></span>` : ""}
+      ${sw.uptime ? `<span>UP: <b>${esc(sw.uptime)}</b></span>` : ""}
+      <span>ACTIVE: <b>${sw.activePorts}/${sw.totalPorts}</b></span>
+      ${sw.totalPoeWatts > 0 ? `<span>PoE: <b>${sw.totalPoeWatts.toFixed(1)}W</b></span>` : ""}
+    `;
+
+    const copper = sw.ports.filter((p) => p.mediaType !== "SFP");
+    const sfp = sw.ports.filter((p) => p.mediaType === "SFP");
+
+    const renderGroup = (ports, isSfp) => {
+      const groupSize = isSfp ? 4 : 8;
+      let html = "";
+      for (let i = 0; i < ports.length; i += groupSize) {
+        const slice = ports.slice(i, i + groupSize);
+        html += `<div class="port-group">`;
+        slice.forEach((p) => {
+          const isUp = p.operStatus === "Up";
+          const cls = [
+            "port-jack",
+            isSfp ? "is-sfp" : "",
+            isUp ? (p.isUplink ? "is-uplink" : "is-up") : "",
+            state.selectedPortName === p.name ? "selected" : "",
+          ].filter(Boolean).join(" ");
+          const linkLed = isUp ? (p.isUplink ? "link-uplink" : "link-up") : "";
+          const poeLed = p.poeActive || p.poeWatts > 0 ? "poe-on" : "";
+          const countPip = p.devices && p.devices.length > 1 ? `<span class="jack-count">${p.devices.length}</span>` : "";
+          html += `
+            <div class="${cls}" data-port="${esc(p.name)}">
+              ${countPip}
+              <div class="jack-leds">
+                <span class="jack-led ${linkLed}"></span>
+                <span class="jack-led ${poeLed}"></span>
+              </div>
+              <div class="jack-socket"></div>
+              <div class="jack-num">${esc(p.shortLabel || String(p.portNumber))}</div>
+            </div>`;
+        });
+        html += `</div>`;
+      }
+      return html;
+    };
+
+    $("copperBank").innerHTML = renderGroup(copper, false);
+    const sfpEl = $("sfpBank");
+    if (sfp.length > 0) {
+      sfpEl.classList.remove("hidden");
+      sfpEl.innerHTML = renderGroup(sfp, true);
+    } else {
+      sfpEl.classList.add("hidden");
+      sfpEl.innerHTML = "";
+    }
+
+    // Bind click & hover tooltip on every jack
+    const portMap = new Map(sw.ports.map((p) => [p.name, p]));
+    rack.querySelectorAll(".port-jack").forEach((el) => {
+      const pName = el.dataset.port;
+      const p = portMap.get(pName);
+      el.addEventListener("click", () => {
+        state.selectedPortName = state.selectedPortName === pName ? null : pName;
+        renderRackVisualizer();
+        renderPortInspector();
+        renderPortTable();
+      });
+      el.addEventListener("mouseenter", (e) => showPortTooltip(e, p));
+      el.addEventListener("mousemove", movePortTooltip);
+      el.addEventListener("mouseleave", hidePortTooltip);
+    });
+  }
+
+  function showPortTooltip(e, p) {
+    if (!p) return;
+    const tt = $("portTooltip");
+    const firstDev = p.devices && p.devices[0];
+    let devHtml = `<div class="tt-sub">Empty / No learned MAC</div>`;
+    if (p.isUplink) {
+      devHtml = `<div class="tt-ip">UPLINK &bull; ${p.devices.length} MAC(s)</div><div class="tt-sub">${esc(p.uplinkNote || "")}</div>`;
+    } else if (firstDev) {
+      const more = p.devices.length > 1 ? ` (+${p.devices.length - 1} more)` : "";
+      devHtml = `
+        <div class="tt-ip">${esc(firstDev.primaryIp || "Unmatched IP")} ${esc(more)}</div>
+        <div class="tt-sub">${esc(firstDev.hostname || firstDev.vendor)} &bull; ${esc(firstDev.mac)}</div>`;
+    }
+    const poe = p.poeWatts > 0 ? ` • PoE ${p.poeWatts.toFixed(1)}W` : (p.poeActive ? " • PoE On" : "");
+    tt.innerHTML = `
+      <div class="tt-head">${esc(p.name)} ${p.description ? "— " + esc(p.description) : ""}</div>
+      <div class="tt-sub">${esc(p.operStatus)} • ${esc(p.speedLabel)} • VLAN ${esc(p.vlan || "1")}${esc(poe)}</div>
+      ${devHtml}
+    `;
+    tt.classList.remove("hidden");
+    movePortTooltip(e);
+  }
+
+  function movePortTooltip(e) {
+    const tt = $("portTooltip");
+    const x = Math.min(window.innerWidth - 310, e.clientX + 14);
+    const y = Math.min(window.innerHeight - 110, e.clientY + 14);
+    tt.style.left = x + "px";
+    tt.style.top = y + "px";
+  }
+
+  function hidePortTooltip() { $("portTooltip").classList.add("hidden"); }
+
+  function renderPortInspector() {
+    const sw = getSelectedSwitch();
+    const box = $("portInspector");
+    if (!sw || !state.selectedPortName) {
+      box.classList.add("hidden");
+      return;
+    }
+    const p = sw.ports.find((x) => x.name === state.selectedPortName);
+    if (!p) {
+      box.classList.add("hidden");
+      return;
+    }
+    box.classList.remove("hidden");
+    $("inspPortName").textContent = p.name;
+    $("inspPortDesc").textContent = p.description || (p.isUplink ? "Uplink / Trunk Port" : "Access Port");
+    const poe = p.poeWatts > 0 ? ` • PoE ${p.poeWatts.toFixed(1)}W` : (p.poeActive ? " • PoE Active" : "");
+    $("inspPortMeta").textContent = `${p.operStatus} • ${p.speedLabel} • ${p.mediaType} • VLAN ${p.vlan || "1"}${poe}`;
+
+    let chips = "";
+    if (p.lldp) {
+      chips += `
+        <div class="insp-chip">
+          <strong>LLDP: ${esc(p.lldp.systemName || p.lldp.chassisId)}</strong>
+          <span>Remote Port: ${esc(p.lldp.remotePort || "—")} ${p.lldp.managementIp ? "• Mgmt IP: " + esc(p.lldp.managementIp) : ""}</span>
+        </div>`;
+    }
+    if (p.devices && p.devices.length) {
+      p.devices.forEach((d) => {
+        chips += `
+          <div class="insp-chip">
+            <strong>${esc(d.primaryIp || "Unmatched IP")} &nbsp; ${esc(d.mac)}</strong>
+            <span>${esc(d.hostname || "No DNS")} • ${esc(d.vendor)}${d.deviceHint ? " (" + esc(d.deviceHint) + ")" : ""} • VLAN ${esc(d.vlan || p.vlan)}</span>
+          </div>`;
+      });
+    } else {
+      chips += `<div class="insp-chip"><strong>No active devices on this port</strong><span>Link status: ${esc(p.operStatus)}</span></div>`;
+    }
+    $("inspPortBody").innerHTML = chips;
+  }
+
+  function renderPortTable() {
+    const tbody = $("portTableBody");
+    if (!state.summary) return;
+
+    const targetSwitches = state.selectedSwitchId === "ALL"
+      ? state.summary.switches
+      : state.summary.switches.filter((s) => s.id === state.selectedSwitchId);
+
+    const q = state.searchQuery.toLowerCase();
+    const rows = [];
+    let deviceRows = 0;
+
+    for (const sw of targetSwitches) {
+      const swRows = [];
+
+      if (!sw.success) {
+        swRows.push(`
+          <tr class="row-switch-self">
+            <td class="mono"><strong>Switch</strong></td>
+            <td class="mono">${esc(sw.host)}</td>
+            <td colspan="6" style="color:var(--danger);font-weight:600">Connection failed: ${esc(sw.error)}</td>
+          </tr>`);
+      } else {
+        // Row 1 of section: the Switch itself (unless filtering to a single port or unmatched MACs)
+        const mfg = sw.manufacturer || "Advice";
+        const swHay = `${sw.name} ${sw.location || ""} ${sw.host} ${mfg} ${sw.model} ${sw.baseMac} switch`.toLowerCase();
+        if (!state.selectedPortName && state.tableFilter !== "unmatched" && (!q || swHay.includes(q))) {
+          swRows.push(`
+            <tr class="row-switch-self">
+              <td class="mono"><strong>Switch</strong></td>
+              <td><strong class="mono copyable" data-copy="${esc(sw.host)}" title="Click to copy IP">${esc(sw.host)}</strong></td>
+              <td><strong>Switch</strong>${sw.username ? `<span class="cell-sub">User: ${esc(sw.username)}</span>` : ""}</td>
+              <td>${esc(mfg)}</td>
+              <td class="mono">${esc(sw.model || "Managed Switch")}</td>
+              <td>${sw.baseMac ? `<span class="mono copyable" data-copy="${esc(sw.baseMac)}">${esc(sw.baseMac)}</span>` : "&mdash;"}</td>
+              <td class="mono">${sw.activePorts}/${sw.totalPorts} up</td>
+              <td>${esc([sw.location, sw.firmware ? "FW " + sw.firmware : "", sw.serialNumber ? "SN " + sw.serialNumber : ""].filter(Boolean).join(" • ") || "—")}</td>
+            </tr>`);
+        }
+
+        // Ports sorted strictly by PortNumber (1, 2, 3, ...)
+        const sortedPorts = [...(sw.ports || [])].sort((a, b) => (a.portNumber || 999) - (b.portNumber || 999));
+
+        for (const p of sortedPorts) {
+          if (state.selectedPortName && p.name !== state.selectedPortName) continue;
+
+          const lldpText = p.lldp
+            ? `${p.lldp.systemName || p.lldp.chassisId}${p.lldp.remotePort ? " [" + p.lldp.remotePort + "]" : ""}`
+            : "";
+
+          if (!p.devices || p.devices.length === 0) {
+            if (state.tableFilter !== "all") continue;
+            const hay = `${sw.name} ${sw.host} ${p.name} ${p.portNumber} ${p.description} ${p.vlan} ${lldpText} empty`.toLowerCase();
+            if (q && !hay.includes(q)) continue;
+            swRows.push(renderRowHTML(sw, p, null, false, lldpText));
+            deviceRows++;
+            continue;
+          }
+
+          if (p.isUplink && state.collapseUplinks && !state.selectedPortName && state.tableFilter !== "unmatched") {
+            const uIp = (p.lldp && p.lldp.managementIp) ? p.lldp.managementIp : "";
+            const hay = `${sw.name} ${sw.host} ${p.name} ${p.portNumber} ${p.description} ${p.uplinkNote} ${lldpText} ${uIp} uplink`.toLowerCase();
+            if (q && !hay.includes(q)) continue;
+            swRows.push(renderRowHTML(sw, p, null, true, lldpText));
+            deviceRows++;
+            continue;
+          }
+
+          for (const d of p.devices) {
+            if (state.tableFilter === "unmatched" && d.primaryIp) continue;
+            const ips = (d.ips && d.ips.length) ? d.ips.join(", ") : "";
+            const hay = `${sw.name} ${sw.host} ${p.name} ${p.portNumber} ${p.description} ${d.vlan || p.vlan} ${ips} ${d.mac} ${d.hostname} ${d.vendor} ${d.deviceHint} ${lldpText}`.toLowerCase();
+            if (q && !hay.includes(q)) continue;
+            swRows.push(renderRowHTML(sw, p, d, false, lldpText));
+            deviceRows++;
+          }
+        }
+      }
+
+      if (swRows.length > 0) {
+        const locPart = sw.location ? ` &mdash; ${esc(sw.location)}` : "";
+        rows.push(`
+          <tr class="row-section">
+            <td colspan="8">
+              ${esc(sw.name)}${locPart}
+              <span class="sec-meta">${esc(sw.host)} &bull; ${esc(sw.manufacturer || "Advice")} ${esc(sw.model || "")} &bull; ${sw.activePorts}/${sw.totalPorts} ports active</span>
+            </td>
+          </tr>`);
+        rows.push(...swRows);
+      }
+    }
+
+    $("rowCounter").textContent = `${deviceRows} port row${deviceRows === 1 ? "" : "s"}`;
+    if (!rows.length) {
+      tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;padding:28px;color:var(--ink-muted)">No matching ports or devices for the current filter.</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = rows.join("");
+
+    tbody.querySelectorAll(".copyable").forEach((el) => {
+      el.addEventListener("click", () => {
+        const val = el.dataset.copy;
+        if (val && navigator.clipboard) {
+          navigator.clipboard.writeText(val).then(() => toast(`Copied ${val}`, "ok"));
+        }
+      });
+    });
+  }
+
+  function cleanVendorUI(v) {
+    if (!v || v === "Unknown") return "—";
+    if (v === "Advice Electronics") return "Advice";
+    if (v === "Advantech (ADAM)") return "Advantech";
+    if (v === "Axis Communications") return "Axis";
+    return v;
+  }
+
+  function renderRowHTML(sw, p, d, isCollapsedUplink, lldpText) {
+    const trCls = p.isUplink ? "row-uplink" : (!d ? "row-empty" : "");
+    const poeBadge = p.poeWatts > 0
+      ? ` <span class="badge badge-poe">${p.poeWatts.toFixed(1)}W</span>`
+      : (p.poeActive ? ` <span class="badge badge-poe">PoE</span>` : "");
+
+    const speedCell = `<span class="mono">${esc(p.speedLabel || "—")}</span>${poeBadge}`;
+    const portNumLabel = p.portNumber > 0
+      ? (p.mediaType === "SFP" ? `${p.portNumber} (SFP)` : `${p.portNumber}`)
+      : p.name;
+    const portCell = `<strong class="mono">${esc(portNumLabel)}</strong><span class="cell-sub">${esc(p.name)}</span>`;
+
+    if (isCollapsedUplink) {
+      const uIp = (p.lldp && p.lldp.managementIp) ? p.lldp.managementIp : `(${p.devices.length} MACs)`;
+      const uDev = (p.lldp && p.lldp.systemName) ? `Uplink &rarr; ${esc(p.lldp.systemName)}` : "Uplink / Trunk";
+      const uMac = (p.lldp && p.lldp.chassisId) ? p.lldp.chassisId : "—";
+      return `
+        <tr class="${trCls}">
+          <td>${portCell}</td>
+          <td class="mono">${p.lldp && p.lldp.managementIp ? `<strong class="copyable" data-copy="${esc(uIp)}">${esc(uIp)}</strong>` : `<strong>${esc(uIp)}</strong>`}</td>
+          <td><span class="badge badge-uplink">${uDev}</span></td>
+          <td>${esc(p.lldp && p.lldp.systemName && p.lldp.systemName.toLowerCase().startsWith("switch-") ? "Advice" : "Network")}</td>
+          <td><span class="badge badge-hint">Uplink (${p.devices.length} MACs)</span></td>
+          <td class="mono">${esc(uMac)}</td>
+          <td>${speedCell}</td>
+          <td>${esc(lldpText || p.uplinkNote || p.description || "—")}</td>
+        </tr>`;
+    }
+
+    if (!d) {
+      return `
+        <tr class="${trCls}">
+          <td>${portCell}</td>
+          <td>&mdash;</td>
+          <td><span class="badge badge-empty">Empty</span></td>
+          <td>&mdash;</td>
+          <td>&mdash;</td>
+          <td>&mdash;</td>
+          <td>${speedCell}</td>
+          <td>${esc(p.description || lldpText || "—")}</td>
+        </tr>`;
+    }
+
+    const ipText = (d.ips && d.ips.length) ? d.ips.join(", ") : "";
+    const ipCell = ipText
+      ? `<strong class="mono copyable" data-copy="${esc(d.primaryIp)}" title="Click to copy IP">${esc(ipText)}</strong>`
+      : `<span class="badge badge-unmatched">Unmatched</span>`;
+
+    const isAdam = d.vendor && d.vendor.includes("ADAM");
+    const devName = isAdam ? "ADAM" : (p.description || d.hostname || d.deviceHint || "Device");
+    const macCell = `<span class="mono copyable" data-copy="${esc(d.mac)}" title="Click to copy MAC">${esc(d.mac)}</span>`;
+    const mfgCell = cleanVendorUI(d.vendor);
+    const modelCell = isAdam ? "ADAM-6000" : (d.deviceHint ? `<span class="badge badge-hint">${esc(d.deviceHint)}</span>` : "—");
+    const notes = [d.vlan && d.vlan !== "1" ? `VLAN ${d.vlan}` : "", lldpText ? `LLDP: ${lldpText}` : "", p.description && p.description !== devName ? p.description : ""].filter(Boolean).join(" • ");
+
+    return `
+      <tr class="${trCls}">
+        <td>${portCell}</td>
+        <td>${ipCell}</td>
+        <td><strong>${esc(devName)}</strong>${d.hostname && d.hostname !== devName ? `<span class="cell-sub">${esc(d.hostname)}</span>` : ""}</td>
+        <td>${esc(mfgCell)}</td>
+        <td>${modelCell}</td>
+        <td>${macCell}</td>
+        <td>${speedCell}</td>
+        <td>${esc(notes || "—")}</td>
+      </tr>`;
+  }
+
+  // ==================== EXCEL EXPORT ====================
+  async function exportExcel(quickDesktop = false) {
+    $("exportPopover").classList.add("hidden");
+    if (!state.summary) {
+      toast("No scan results yet — click Scan Switches or Demo first.", "err");
+      return;
+    }
+    const opts = {
+      perSwitchSheets: $("expPerSwitch").checked,
+      includeEmptyPorts: $("expEmptyPorts").checked,
+      includeUplinkMacs: $("expUplinkMacs").checked,
+      includeDiagnostics: $("expDiagnostics").checked,
+    };
+
+    const btn = $("btnExportMenu");
+    const origHtml = btn.innerHTML;
+    btn.disabled = true;
+    btn.textContent = quickDesktop ? "Saving..." : "Choose Save Location...";
+
+    const endpoint = quickDesktop ? "/api/export/quicksave" : "/api/export/save";
+    try {
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(opts),
+      });
+      const data = await res.json();
+      if (data.cancelled) return;
+      if (data.error) throw new Error(data.error);
+      if (data.saved && data.path) {
+        toastWithActions(`Exported Excel workbook (${Math.round(data.bytes / 1024)} KB)`, data.path);
+      }
+    } catch (err) {
+      // Fallback to direct browser download
+      try {
+        const res2 = await fetch("/api/export/download", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(opts),
+        });
+        if (!res2.ok) throw new Error("Download failed");
+        const blob = await res2.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `Advice_Switch_Map_${new Date().toISOString().slice(0, 10)}.xlsx`;
+        a.click();
+        URL.revokeObjectURL(url);
+        toast("Downloaded Excel workbook (.xlsx).", "ok");
+      } catch (e2) {
+        toast("Export failed: " + (err.message || e2.message), "err");
+      }
+    } finally {
+      btn.disabled = false;
+      btn.innerHTML = origHtml;
+    }
+  }
+
+  async function openExportedFile(path, reveal) {
+    await fetch("/api/open-file", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path, reveal }),
+    });
+  }
+
+  // ==================== UTILITIES ====================
+  function toast(msg, type = "") {
+    const stack = $("toastStack");
+    const el = document.createElement("div");
+    el.className = `toast ${type}`;
+    el.textContent = msg;
+    stack.appendChild(el);
+    setTimeout(() => el.remove(), 4200);
+  }
+
+  function toastWithActions(msg, filePath) {
+    const stack = $("toastStack");
+    const el = document.createElement("div");
+    el.className = "toast ok";
+    el.innerHTML = `
+      <div>
+        <div><strong>${esc(msg)}</strong></div>
+        <div class="mono" style="font-size:10.5px;color:#9ca3af;margin-top:2px">${esc(filePath)}</div>
+      </div>
+      <div class="toast-actions">
+        <button class="toast-btn" data-a="open">Open Excel</button>
+        <button class="toast-btn" data-a="folder">Folder</button>
+      </div>`;
+    el.querySelector('[data-a="open"]').addEventListener("click", () => openExportedFile(filePath, false));
+    el.querySelector('[data-a="folder"]').addEventListener("click", () => openExportedFile(filePath, true));
+    stack.appendChild(el);
+    setTimeout(() => el.remove(), 11000);
+  }
+
+  function nowTime() { return new Date().toTimeString().slice(0, 8); }
+
+  function esc(str) {
+    return String(str ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  init();
+})();
