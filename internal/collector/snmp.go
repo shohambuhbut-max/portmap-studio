@@ -55,20 +55,21 @@ const (
 )
 
 type RawSwitchData struct {
-	ProtocolUsed string
-	SysName      string
-	SysDescr     string
-	Model        string
-	Firmware     string
-	SerialNumber string
-	Uptime       string
-	BaseMAC      string
-	Location     string
-	Ports        []models.PortInfo
-	MACs         []RawMACEntry
-	LLDP         []models.LLDPNeighbor
-	ARPEntries   []models.ARPEntry
-	Warnings     []string
+	ProtocolUsed   string
+	SysName        string
+	SysDescr       string
+	Model          string
+	Firmware       string
+	SerialNumber   string
+	Uptime         string
+	BaseMAC        string
+	Location       string
+	PoEBudgetWatts float64
+	Ports          []models.PortInfo
+	MACs           []RawMACEntry
+	LLDP           []models.LLDPNeighbor
+	ARPEntries     []models.ARPEntry
+	Warnings       []string
 }
 
 func buildSNMPClient(host string, port int, ver models.SNMPVersion, community, v3User, v3Auth, v3AuthKey, v3Priv, v3PrivKey string, timeout time.Duration) *gosnmp.GoSNMP {
@@ -257,9 +258,44 @@ func CollectSwitchSNMP(ctx context.Context, target models.SwitchTarget, timeout 
 	// Native VLAN PVID per bridge port
 	pvidByBridge := walkIntMapInt(client, oidDot1qPvid)
 
-	// PoE admin & detect status (POWER-ETHERNET-MIB uses group.port suffix, e.g. .1.5 -> port 5)
+	// PoE admin & detect status (standard POWER-ETHERNET-MIB + Advice enterprise .5205 PoE MIB!)
 	poeAdmin := walkLastIndexInt(client, oidPethPsePortAdmin)
 	poeDetect := walkLastIndexInt(client, oidPethPsePortDetect)
+	advicePoEWatts := make(map[int]float64)
+	advicePoECurrent := make(map[int]int)
+	advicePoEStatus := make(map[int]string)
+
+	if strings.HasPrefix(sysObjID, ".1.3.6.1.4.1.5205.") {
+		// Advice / KTI / Wonders enterprise PoE table (<sysObjectID>.2.13.1.1.1.*)
+		// Use SNMP Walk (GetNext) because BulkWalk can skip sparse enterprise tables on SparX switches.
+		_ = client.Walk(sysObjID+".2.13.1.1.1.5", func(pdu gosnmp.SnmpPDU) error {
+			if idx := lastOIDInt(pdu.Name); idx > 0 {
+				if w, ok := parseNumberPrefix(pduString(pdu)); ok {
+					advicePoEWatts[idx] = w
+				}
+			}
+			return nil
+		})
+		_ = client.Walk(sysObjID+".2.13.1.1.1.6", func(pdu gosnmp.SnmpPDU) error {
+			if idx := lastOIDInt(pdu.Name); idx > 0 {
+				if ma, ok := parseNumberPrefix(pduString(pdu)); ok {
+					advicePoECurrent[idx] = int(ma)
+				}
+			}
+			return nil
+		})
+		_ = client.Walk(sysObjID+".2.13.1.1.1.8", func(pdu gosnmp.SnmpPDU) error {
+			if idx := lastOIDInt(pdu.Name); idx > 0 {
+				advicePoEStatus[idx] = pduString(pdu)
+			}
+			return nil
+		})
+		if bRes, bErr := client.Get([]string{sysObjID + ".2.13.5.4.1.3.1"}); bErr == nil && len(bRes.Variables) > 0 {
+			if bw := gosnmp.ToBigInt(bRes.Variables[0].Value).Int64(); bw > 0 && bw < 10000 {
+				data.PoEBudgetWatts = float64(bw)
+			}
+		}
+	}
 
 	// Build physical port list
 	ifIndices := make([]int, 0, len(ifDescr))
@@ -339,23 +375,48 @@ func CollectSwitchSNMP(ctx context.Context, target models.SwitchTarget, timeout 
 		poeEnabled := poeAdmin[pNum] == 1
 		// pethPsePortDetectionStatus: 3 = deliveringPower
 		poeActive := poeDetect[pNum] == 3
+		poeWatts := 0.0
+		poeCurrent := 0
+		poeStatus := ""
+
+		if st, ok := advicePoEStatus[pNum]; ok {
+			poeEnabled = true
+			poeStatus = st
+			stl := strings.ToLower(st)
+			if strings.Contains(stl, "turned on") || strings.Contains(stl, "delivering") {
+				poeActive = true
+			}
+		}
+		if w, ok := advicePoEWatts[pNum]; ok {
+			poeEnabled = true
+			poeWatts = w
+			if w > 0 {
+				poeActive = true
+			}
+		}
+		if ma, ok := advicePoECurrent[pNum]; ok {
+			poeCurrent = ma
+		}
 
 		ifIdxToPortName[ifIdx] = name
 		data.Ports = append(data.Ports, models.PortInfo{
-			PortNumber:  pNum,
-			IfIndex:     ifIdx,
-			Name:        name,
-			ShortLabel:  shortLabel,
-			Description: strings.TrimSpace(ifAlias[ifIdx]),
-			AdminStatus: admin,
-			OperStatus:  oper,
-			SpeedMbps:   speedMbps,
-			SpeedLabel:  FormatSpeed(speedMbps, oper),
-			MediaType:   media,
-			VLAN:        vlan,
-			PoEEnabled:  poeEnabled,
-			PoEActive:   poeActive,
-			Devices:     []models.ConnectedDevice{},
+			PortNumber:   pNum,
+			IfIndex:      ifIdx,
+			Name:         name,
+			ShortLabel:   shortLabel,
+			Description:  strings.TrimSpace(ifAlias[ifIdx]),
+			AdminStatus:  admin,
+			OperStatus:   oper,
+			SpeedMbps:    speedMbps,
+			SpeedLabel:   FormatSpeed(speedMbps, oper),
+			MediaType:    media,
+			VLAN:         vlan,
+			PoEEnabled:   poeEnabled,
+			PoEActive:    poeActive,
+			PoEWatts:     poeWatts,
+			PoECurrentMa: poeCurrent,
+			PoEStatus:    poeStatus,
+			Devices:      []models.ConnectedDevice{},
 		})
 	}
 
@@ -779,6 +840,21 @@ func defaultStr(v, fallback string) string {
 		return fallback
 	}
 	return v
+}
+
+var numPrefixRe = regexp.MustCompile(`^\s*([0-9]+(?:\.[0-9]+)?)`)
+
+// parseNumberPrefix extracts numeric value from strings like "19.3[W]" or "348[mA]".
+func parseNumberPrefix(s string) (float64, bool) {
+	m := numPrefixRe.FindStringSubmatch(s)
+	if len(m) != 2 {
+		return 0, false
+	}
+	v, err := strconv.ParseFloat(m[1], 64)
+	if err != nil {
+		return 0, false
+	}
+	return v, true
 }
 
 // Keep unused encoding/binary import guard cleanly unused if not needed

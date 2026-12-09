@@ -244,6 +244,7 @@ func RunScan(ctx context.Context, req models.ScanRequest, sink ProgressSink) *mo
 		res.Uptime = raw.Uptime
 		res.BaseMAC = raw.BaseMAC
 		res.Location = raw.Location
+		res.PoEBudgetWatts = raw.PoEBudgetWatts
 		res.Warnings = raw.Warnings
 		if raw.SysName != "" && (res.Name == res.Host || strings.HasPrefix(res.Name, "ADV-") || strings.HasPrefix(res.Name, "Advice-")) {
 			res.Name = raw.SysName

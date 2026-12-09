@@ -125,10 +125,12 @@ type PortInfo struct {
 	SpeedLabel  string            `json:"speedLabel"`   // "1G", "100M", "10G", "Down"
 	MediaType   string            `json:"mediaType"`    // "RJ45", "SFP", "Combo"
 	VLAN        string            `json:"vlan"`         // Native / access VLAN
-	PoEEnabled  bool              `json:"poeEnabled"`
-	PoEActive   bool              `json:"poeActive"`
-	PoEWatts    float64           `json:"poeWatts"`
-	IsUplink    bool              `json:"isUplink"`
+	PoEEnabled   bool              `json:"poeEnabled"`
+	PoEActive    bool              `json:"poeActive"`
+	PoEWatts     float64           `json:"poeWatts"`
+	PoECurrentMa int               `json:"poeCurrentMa,omitempty"`
+	PoEStatus    string            `json:"poeStatus,omitempty"`
+	IsUplink     bool              `json:"isUplink"`
 	UplinkNote  string            `json:"uplinkNote,omitempty"`
 	LLDP        *LLDPNeighbor     `json:"lldp,omitempty"`
 	Devices     []ConnectedDevice `json:"devices"`
@@ -156,6 +158,7 @@ type SwitchResult struct {
 	ActivePorts    int        `json:"activePorts"`
 	PoEPorts       int        `json:"poePorts"`
 	TotalPoEWatts  float64    `json:"totalPoeWatts"`
+	PoEBudgetWatts float64    `json:"poeBudgetWatts,omitempty"`
 	TotalMACs      int        `json:"totalMacs"`
 	MatchedMACs    int        `json:"matchedMacs"`
 	UnmatchedMACs  int        `json:"unmatchedMacs"`

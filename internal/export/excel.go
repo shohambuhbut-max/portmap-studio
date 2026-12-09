@@ -409,7 +409,7 @@ func writeSwitchSection(f *excelize.File, sheet string, row int, sw models.Switc
 
 			devLabel, mfgLabel, modelLabel := deriveDeviceColumns(p, d)
 			var noteParts []string
-			if p.Description != "" && !strings.EqualFold(p.Description, devLabel) {
+			if p.Description != "" && !isGenericPortAlias(p.Description) && !strings.EqualFold(p.Description, devLabel) {
 				noteParts = append(noteParts, p.Description)
 			}
 			if d.VLAN != "" && d.VLAN != "1" {
@@ -552,10 +552,12 @@ func deriveDeviceColumns(p models.PortInfo, d models.ConnectedDevice) (device, m
 
 	if device == "" {
 		switch {
-		case p.Description != "":
+		case p.Description != "" && !isGenericPortAlias(p.Description):
 			device = p.Description
 		case d.Hostname != "":
 			device = d.Hostname
+		case p.LLDP != nil && p.LLDP.SystemName != "":
+			device = p.LLDP.SystemName
 		case d.DeviceHint != "":
 			device = d.DeviceHint
 		default:
@@ -567,6 +569,12 @@ func deriveDeviceColumns(p models.PortInfo, d models.ConnectedDevice) (device, m
 		model = extractShortModelFromDesc(p.LLDP.SystemDesc)
 	}
 	return device, mfg, model
+}
+
+var genericAliasRe = regexp.MustCompile(`(?i)^(?:gi|ge|fa|fe|te|10g|eth|port|sfp)[\s]?\d+(?:/\d+){0,2}$`)
+
+func isGenericPortAlias(desc string) bool {
+	return genericAliasRe.MatchString(strings.TrimSpace(desc))
 }
 
 func cleanVendorName(v string) string {
@@ -598,9 +606,9 @@ func cleanSwitchModel(model, mfg string) string {
 }
 
 func extractShortModelFromDesc(desc string) string {
-	d := strings.TrimSpace(desc)
-	if len(d) > 32 {
-		d = d[:32]
+	d := strings.TrimSpace(strings.Split(desc, ",")[0])
+	if len(d) > 48 {
+		d = d[:48]
 	}
 	return d
 }

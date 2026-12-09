@@ -798,7 +798,7 @@
       ${sw.firmware ? `<span>FW: <b>${esc(sw.firmware)}</b></span>` : ""}
       ${sw.uptime ? `<span>UP: <b>${esc(sw.uptime)}</b></span>` : ""}
       <span>ACTIVE: <b>${sw.activePorts}/${sw.totalPorts}</b></span>
-      ${sw.totalPoeWatts > 0 ? `<span>PoE: <b>${sw.totalPoeWatts.toFixed(1)}W</b></span>` : ""}
+      ${sw.totalPoeWatts > 0 ? `<span>PoE: <b>${sw.totalPoeWatts.toFixed(1)}W${sw.poeBudgetWatts ? " / " + sw.poeBudgetWatts + "W" : ""}</b></span>` : ""}
     `;
 
     const copper = sw.ports.filter((p) => p.mediaType !== "SFP");
@@ -912,7 +912,9 @@
     box.classList.remove("hidden");
     $("inspPortName").textContent = p.name;
     $("inspPortDesc").textContent = p.description || (p.isUplink ? "Uplink / Trunk Port" : "Access Port");
-    const poe = p.poeWatts > 0 ? ` • PoE ${p.poeWatts.toFixed(1)}W` : (p.poeActive ? " • PoE Active" : "");
+    const poe = p.poeWatts > 0
+      ? ` • PoE ${p.poeWatts.toFixed(1)}W${p.poeCurrentMa ? " (" + p.poeCurrentMa + "mA)" : ""}`
+      : (p.poeActive ? " • PoE Active" : "");
     $("inspPortMeta").textContent = `${p.operStatus} • ${p.speedLabel} • ${p.mediaType} • VLAN ${p.vlan || "1"}${poe}`;
 
     let chips = "";
@@ -1102,12 +1104,14 @@
       ? `<strong class="mono copyable" data-copy="${esc(d.primaryIp)}" title="Click to copy IP">${esc(ipText)}</strong>`
       : `<span class="badge badge-unmatched">Unmatched</span>`;
 
+    const isGenericAlias = (s) => /^(?:gi|ge|fa|fe|te|10g|eth|port|sfp)\s?\d+(?:\/\d+){0,2}$/i.test((s || "").trim());
+    const customDesc = (p.description && !isGenericAlias(p.description)) ? p.description : "";
     const isAdam = d.vendor && d.vendor.includes("ADAM");
-    const devName = isAdam ? "ADAM" : (p.description || d.hostname || d.deviceHint || "Device");
+    const devName = isAdam ? "ADAM" : (customDesc || d.hostname || (p.lldp && p.lldp.systemName) || d.deviceHint || "Device");
     const macCell = `<span class="mono copyable" data-copy="${esc(d.mac)}" title="Click to copy MAC">${esc(d.mac)}</span>`;
     const mfgCell = cleanVendorUI(d.vendor);
-    const modelCell = isAdam ? "ADAM-6000" : (d.deviceHint ? `<span class="badge badge-hint">${esc(d.deviceHint)}</span>` : "—");
-    const notes = [d.vlan && d.vlan !== "1" ? `VLAN ${d.vlan}` : "", lldpText ? `LLDP: ${lldpText}` : "", p.description && p.description !== devName ? p.description : ""].filter(Boolean).join(" • ");
+    const modelCell = isAdam ? "ADAM-6000" : ((p.lldp && p.lldp.systemDesc) ? esc(p.lldp.systemDesc.split(",")[0].slice(0, 44)) : (d.deviceHint ? `<span class="badge badge-hint">${esc(d.deviceHint)}</span>` : "—"));
+    const notes = [d.vlan && d.vlan !== "1" ? `VLAN ${d.vlan}` : "", lldpText ? `LLDP: ${lldpText}` : "", customDesc && customDesc !== devName ? customDesc : ""].filter(Boolean).join(" • ");
 
     return `
       <tr class="${trCls}">
