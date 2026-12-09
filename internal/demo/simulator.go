@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"adviceportmap/internal/discovery"
 	"adviceportmap/internal/models"
 	"adviceportmap/internal/oui"
 )
@@ -359,5 +360,10 @@ func BuildDemoSummary() *models.ScanSummary {
 		}
 	}
 	summary.UniqueMACs = len(uniq)
+	summary.Subnets = discovery.BuildSubnetAvailability(discovery.AvailabilityInput{
+		SweptCIDRs: []string{"10.10.1.0/24", "10.10.10.0/24", "10.10.30.0/24"},
+		Switches:   switches,
+		RouterHost: "10.10.1.1",
+	})
 	return summary
 }

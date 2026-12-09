@@ -77,6 +77,13 @@ func BuildExcel(summary *models.ScanSummary, opts models.ExportOptions) ([]byte,
 		}
 	}
 
+	// Optional Available IPs sheet
+	if opts.IncludeAvailableIPs && len(summary.Subnets) > 0 {
+		availName := uniqueSheetName("Available IPs", usedNames)
+		_, _ = f.NewSheet(availName)
+		buildAvailableIPsSheet(f, availName, summary, st)
+	}
+
 	// Optional Diagnostics / Unmatched sheet
 	if opts.IncludeDiagnostics {
 		diagName := uniqueSheetName("Unmatched & Notes", usedNames)
@@ -847,6 +854,147 @@ func buildDiagnosticsSheet(f *excelize.File, sheet string, s *models.ScanSummary
 	}
 
 	widths := map[string]float64{"A": 16, "B": 20, "C": 12, "D": 19, "E": 20, "F": 8, "G": 56}
+	for col, w := range widths {
+		_ = f.SetColWidth(sheet, col, col, w)
+	}
+	setupLandscapePrint(f, sheet)
+}
+
+func buildAvailableIPsSheet(f *excelize.File, sheet string, summary *models.ScanSummary, st *sheetStyles) {
+	totalFree := 0
+	totalUsed := 0
+	for _, sub := range summary.Subnets {
+		totalFree += sub.AvailableCount
+		totalUsed += sub.UsedCount
+	}
+
+	maxCols := 7
+	if len(summary.Subnets) > maxCols {
+		maxCols = len(summary.Subnets)
+	}
+	lastCol := colName(maxCols)
+
+	_ = f.MergeCell(sheet, "A1", lastCol+"1")
+	_ = f.SetCellValue(sheet, "A1", "AVAILABLE / EMPTY IP ADDRESSES")
+	_ = f.SetCellStyle(sheet, "A1", lastCol+"1", st.titleBanner)
+	_ = f.SetRowHeight(sheet, 1, 28)
+
+	_ = f.MergeCell(sheet, "A2", lastCol+"2")
+	_ = f.SetCellValue(sheet, "A2", fmt.Sprintf("Generated %s  |  %d Subnet(s)  |  %d Available IPs  |  %d Used IPs",
+		summary.CompletedAt.Format("2006-01-02 15:04"), len(summary.Subnets), totalFree, totalUsed))
+	_ = f.SetCellStyle(sheet, "A2", lastCol+"2", st.subBanner)
+	_ = f.SetRowHeight(sheet, 2, 20)
+
+	// Section 1: Subnet Utilization Summary
+	row := 4
+	_ = f.MergeCell(sheet, fmt.Sprintf("A%d", row), fmt.Sprintf("G%d", row))
+	_ = f.SetCellValue(sheet, fmt.Sprintf("A%d", row), "SUBNET SUMMARY")
+	_ = f.SetCellStyle(sheet, fmt.Sprintf("A%d", row), fmt.Sprintf("G%d", row), st.sectionHdr)
+	_ = f.SetRowHeight(sheet, row, 22)
+	row++
+
+	sumHeaders := []string{"Subnet (CIDR)", "Discovery Method", "Total Usable", "Used IPs", "Available IPs", "Utilization", "Free IP Ranges"}
+	for i, h := range sumHeaders {
+		c := colCell(i+1, row)
+		_ = f.SetCellValue(sheet, c, h)
+		_ = f.SetCellStyle(sheet, c, c, st.header)
+	}
+	_ = f.SetRowHeight(sheet, row, 21)
+	row++
+
+	for idx, sub := range summary.Subnets {
+		method := "Observed (not swept)"
+		if sub.Swept {
+			method = "Active ARP Sweep"
+		}
+		utilPct := 0.0
+		if sub.TotalUsable > 0 {
+			utilPct = float64(sub.UsedCount) * 100.0 / float64(sub.TotalUsable)
+		}
+		rangeStrs := make([]string, 0, len(sub.FreeRanges))
+		for _, r := range sub.FreeRanges {
+			if r.Count == 1 {
+				rangeStrs = append(rangeStrs, r.Start)
+			} else {
+				rangeStrs = append(rangeStrs, fmt.Sprintf("%s - %s (%d)", r.Start, r.End, r.Count))
+			}
+		}
+		vals := []any{
+			sub.CIDR,
+			method,
+			sub.TotalUsable,
+			sub.UsedCount,
+			sub.AvailableCount,
+			fmt.Sprintf("%.1f%%", utilPct),
+			strings.Join(rangeStrs, ", "),
+		}
+		baseStyle := st.cell
+		monoStyle := st.cellMono
+		if idx%2 == 1 {
+			baseStyle = st.cellAlt
+			monoStyle = st.cellMonoAlt
+		}
+		for i, v := range vals {
+			c := colCell(i+1, row)
+			_ = f.SetCellValue(sheet, c, v)
+			switch i {
+			case 0, 6:
+				_ = f.SetCellStyle(sheet, c, c, monoStyle)
+			case 2, 3, 5:
+				_ = f.SetCellStyle(sheet, c, c, st.cellCenter)
+			case 4:
+				_ = f.SetCellStyle(sheet, c, c, st.cellOk)
+			default:
+				_ = f.SetCellStyle(sheet, c, c, baseStyle)
+			}
+		}
+		_ = f.SetRowHeight(sheet, row, 20)
+		row++
+	}
+
+	// Section 2: Side-by-side Available IP Lists (one column per subnet for easy copy/paste)
+	row += 2
+	listLastCol := colName(len(summary.Subnets))
+	if len(summary.Subnets) < 7 {
+		listLastCol = "G"
+	}
+	_ = f.MergeCell(sheet, fmt.Sprintf("A%d", row), fmt.Sprintf("%s%d", listLastCol, row))
+	_ = f.SetCellValue(sheet, fmt.Sprintf("A%d", row), "EMPTY / AVAILABLE IP ADDRESSES BY SUBNET (SORTED)")
+	_ = f.SetCellStyle(sheet, fmt.Sprintf("A%d", row), fmt.Sprintf("%s%d", listLastCol, row), st.sectionHdr)
+	_ = f.SetRowHeight(sheet, row, 22)
+	row++
+
+	maxAvail := 0
+	for i, sub := range summary.Subnets {
+		c := colCell(i+1, row)
+		_ = f.SetCellValue(sheet, c, fmt.Sprintf("%s (%d free)", sub.CIDR, sub.AvailableCount))
+		_ = f.SetCellStyle(sheet, c, c, st.header)
+		if len(sub.AvailableIPs) > maxAvail {
+			maxAvail = len(sub.AvailableIPs)
+		}
+	}
+	_ = f.SetRowHeight(sheet, row, 21)
+	row++
+
+	for rIdx := 0; rIdx < maxAvail; rIdx++ {
+		monoStyle := st.cellMono
+		if rIdx%2 == 1 {
+			monoStyle = st.cellMonoAlt
+		}
+		for sIdx, sub := range summary.Subnets {
+			if rIdx < len(sub.AvailableIPs) {
+				c := colCell(sIdx+1, row+rIdx)
+				_ = f.SetCellValue(sheet, c, sub.AvailableIPs[rIdx])
+				_ = f.SetCellStyle(sheet, c, c, monoStyle)
+			}
+		}
+		_ = f.SetRowHeight(sheet, row+rIdx, 18)
+	}
+
+	widths := map[string]float64{"A": 22, "B": 22, "C": 16, "D": 16, "E": 16, "F": 16, "G": 56}
+	for i := 8; i <= maxCols; i++ {
+		widths[colName(i)] = 22
+	}
 	for col, w := range widths {
 		_ = f.SetColWidth(sheet, col, col, w)
 	}

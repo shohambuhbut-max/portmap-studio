@@ -117,6 +117,31 @@ func (s *ARPStore) AllIPs() []string {
 	return ips
 }
 
+// AllEntries returns a deduplicated snapshot of all IP -> ARPEntry pairs in the store.
+func (s *ARPStore) AllEntries() []models.ARPEntry {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	byIP := make(map[string]models.ARPEntry)
+	for _, list := range s.byMAC {
+		for _, e := range list {
+			if e.Hostname == "" {
+				if hn, ok := s.hostnames[e.IP]; ok {
+					e.Hostname = hn
+				}
+			}
+			prev, exists := byIP[e.IP]
+			if !exists || (prev.Source == "local-arp" && e.Source != "local-arp") || (prev.Hostname == "" && e.Hostname != "") {
+				byIP[e.IP] = e
+			}
+		}
+	}
+	out := make([]models.ARPEntry, 0, len(byIP))
+	for _, e := range byIP {
+		out = append(out, e)
+	}
+	return out
+}
+
 // ResolveHostnames performs fast parallel reverse DNS (PTR) lookups for all matched IPs.
 func (s *ARPStore) ResolveHostnames(ctx context.Context, ips []string) int {
 	if len(ips) == 0 {

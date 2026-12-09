@@ -189,10 +189,38 @@ type ScanSummary struct {
 	TotalDevices   int            `json:"totalDevices"`
 	UniqueMACs     int            `json:"uniqueMacs"`
 	MatchedDevices int            `json:"matchedDevices"`
-	AccessDevices  int            `json:"accessDevices"`
-	AccessMatched  int            `json:"accessMatched"`
-	ARPCacheSize   int            `json:"arpCacheSize"`
-	Switches       []SwitchResult `json:"switches"`
+	AccessDevices  int                  `json:"accessDevices"`
+	AccessMatched  int                  `json:"accessMatched"`
+	ARPCacheSize   int                  `json:"arpCacheSize"`
+	Switches       []SwitchResult       `json:"switches"`
+	Subnets        []SubnetAvailability `json:"subnets,omitempty"`
+}
+
+// UsedIPInfo describes an occupied IPv4 address within an analyzed subnet.
+type UsedIPInfo struct {
+	IP    string `json:"ip"`
+	Label string `json:"label,omitempty"`
+	MAC   string `json:"mac,omitempty"`
+	Kind  string `json:"kind,omitempty"` // "switch", "device", "gateway", "local", "arp"
+}
+
+// IPRange represents a contiguous block of available IPv4 addresses.
+type IPRange struct {
+	Start string `json:"start"`
+	End   string `json:"end"`
+	Count int    `json:"count"`
+}
+
+// SubnetAvailability summarizes occupied and empty/available IPv4 addresses in a subnet.
+type SubnetAvailability struct {
+	CIDR           string       `json:"cidr"`
+	Swept          bool         `json:"swept"` // True if actively L2 ARP-swept during scan
+	TotalUsable    int          `json:"totalUsable"`
+	UsedCount      int          `json:"usedCount"`
+	AvailableCount int          `json:"availableCount"`
+	AvailableIPs   []string     `json:"availableIps"`
+	UsedIPs        []UsedIPInfo `json:"usedIps,omitempty"`
+	FreeRanges     []IPRange    `json:"freeRanges,omitempty"`
 }
 
 // DiscoveredSwitch represents a switch found via Auto-Discover.
@@ -227,10 +255,11 @@ type LocalSubnetInfo struct {
 
 // ExportOptions customizes the exported Excel workbook.
 type ExportOptions struct {
-	IncludeEmptyPorts  bool `json:"includeEmptyPorts"`
-	IncludeUplinkMACs  bool `json:"includeUplinkMacs"`
-	PerSwitchSheets    bool `json:"perSwitchSheets"`
-	IncludeDiagnostics bool `json:"includeDiagnostics"`
+	IncludeEmptyPorts   bool `json:"includeEmptyPorts"`
+	IncludeUplinkMACs   bool `json:"includeUplinkMacs"`
+	PerSwitchSheets     bool `json:"perSwitchSheets"`
+	IncludeDiagnostics  bool `json:"includeDiagnostics"`
+	IncludeAvailableIPs bool `json:"includeAvailableIps"`
 }
 
 // SavedProfile lets users save & reload switch inventories.

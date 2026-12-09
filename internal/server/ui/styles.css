@@ -128,7 +128,7 @@ html, body {
   font-family: var(--font-sans);
   font-size: 12.5px;
   font-weight: 600;
-  padding: 6px 14px;
+  padding: 6px 11px;
   border-radius: 5px;
   cursor: pointer;
   display: flex;
@@ -1696,6 +1696,299 @@ html, body {
 .ti-item-sub { font-size: 10.5px; color: var(--ink-muted); margin-top: 2px; }
 
 .ti-actions { display: flex; flex-direction: column; gap: 6px; }
+
+/* ==================== AVAILABLE / EMPTY IP ADDRESSES VIEW ==================== */
+.kpi-card-click {
+  cursor: pointer;
+  transition: border-color 0.14s, transform 0.12s, box-shadow 0.14s;
+}
+.kpi-card-click:hover {
+  border-color: var(--emerald);
+  box-shadow: var(--shadow-sm);
+  transform: translateY(-1px);
+}
+.kpi-card-click .kpi-val {
+  color: #047857;
+}
+
+.fip-sub-tab {
+  min-width: 195px;
+}
+.fip-badge {
+  display: inline-block;
+  font-family: var(--font-sans);
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 99px;
+  margin-left: 5px;
+  vertical-align: middle;
+}
+.fip-badge-swept {
+  background: #d1fae5;
+  color: #047857;
+}
+.fip-badge-obs {
+  background: #fef3c7;
+  color: #b45309;
+}
+.fip-mini-bar {
+  height: 4px;
+  background: var(--bg-paper);
+  border-radius: 99px;
+  overflow: hidden;
+  margin-top: 5px;
+}
+.fip-mini-fill {
+  height: 100%;
+  background: var(--cobalt);
+  border-radius: 99px;
+}
+
+.fip-notice {
+  background: #fffbeb;
+  border: 1px solid #fcd34d;
+  border-left: 4px solid #d97706;
+  border-radius: var(--radius-sm);
+  padding: 9px 13px;
+  font-size: 12px;
+  color: #92400e;
+  margin-bottom: 12px;
+}
+
+.fip-toolbar {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.fip-range-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 3px 8px;
+}
+.fip-octet {
+  width: 56px;
+  padding: 3px 6px !important;
+  text-align: center;
+  font-weight: 700;
+}
+.fip-copy-actions {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.fip-ranges-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 14px;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border);
+}
+.fip-range-label {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--ink-muted);
+  margin-right: 4px;
+}
+.fip-range-chip {
+  border: 1px solid #a7f3d0;
+  background: #ecfdf5;
+  color: #065f46;
+  border-radius: 99px;
+  padding: 2px 9px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.12s;
+}
+.fip-range-chip:hover {
+  background: #d1fae5;
+  border-color: #10b981;
+}
+.fip-range-chip.active {
+  background: #047857;
+  color: #fff;
+  border-color: #047857;
+}
+.fip-range-more {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+.fip-range-reset {
+  border: 1px solid var(--border-strong);
+  background: #fff;
+  color: var(--ink);
+  border-radius: 99px;
+  padding: 2px 9px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  margin-left: auto;
+}
+.fip-range-reset:hover { border-color: var(--accent); color: var(--accent); }
+
+.fip-body {
+  padding: 14px;
+}
+.fip-empty {
+  text-align: center;
+  padding: 36px 16px;
+  color: var(--ink-muted);
+  font-size: 13px;
+}
+
+/* Available List Grid */
+.fip-list-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
+  gap: 8px;
+}
+.fip-ip-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 11px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--emerald);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  text-align: left;
+  transition: all 0.12s ease;
+}
+.fip-ip-item:hover {
+  background: #ecfdf5;
+  border-color: #10b981;
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-sm);
+}
+.fip-ip-item.copied {
+  background: #047857;
+  border-color: #047857;
+  color: #fff;
+}
+.fip-ip-item.copied .fip-ip-num,
+.fip-ip-item.copied .fip-ip-addr,
+.fip-ip-item.copied .fip-ip-tag {
+  color: #fff;
+  background: transparent;
+}
+.fip-ip-num {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--ink-muted);
+  min-width: 22px;
+}
+.fip-ip-addr {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
+  flex: 1;
+}
+.fip-ip-tag {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #047857;
+  background: #d1fae5;
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+/* Visual IP Map Grid */
+.fip-map-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin-bottom: 12px;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+.fip-map-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.fleg {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  border-radius: 3px;
+}
+.fleg-free { background: #d1fae5; border: 1px solid #10b981; }
+.fleg-sw { background: var(--accent); }
+.fleg-dev { background: var(--cobalt); }
+.fleg-gw { background: #7c3aed; }
+.fleg-arp { background: #4b5563; }
+
+.fip-map-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(44px, 1fr));
+  gap: 5px;
+}
+.fip-tile {
+  height: 32px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  user-select: none;
+}
+.fip-tile-free {
+  background: #ecfdf5;
+  color: #047857;
+  border-color: #a7f3d0;
+  cursor: pointer;
+  transition: all 0.12s;
+}
+.fip-tile-free:hover {
+  background: #10b981;
+  color: #fff;
+  border-color: #059669;
+  transform: scale(1.06);
+}
+.fip-tile-free.copied {
+  background: #047857;
+  color: #fff;
+}
+.fip-tile-switch {
+  background: var(--accent);
+  color: #fff;
+  cursor: default;
+}
+.fip-tile-device {
+  background: var(--cobalt);
+  color: #fff;
+  cursor: default;
+}
+.fip-tile-gateway,
+.fip-tile-local {
+  background: #7c3aed;
+  color: #fff;
+  cursor: default;
+}
+.fip-tile-arp {
+  background: #374151;
+  color: #e5e7eb;
+  cursor: default;
+}
+
+.badge-sw { background: #ffedd5; color: #c2410c; }
+.badge-dev { background: #dbeafe; color: #1d4ed8; }
+.badge-gw { background: #ede9fe; color: #6d28d9; }
 
 @media (max-width: 1020px) {
   .setup-grid { grid-template-columns: 1fr; }

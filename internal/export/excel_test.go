@@ -13,10 +13,11 @@ import (
 func TestBuildExcelWorkbook(t *testing.T) {
 	summary := demo.BuildDemoSummary()
 	opts := models.ExportOptions{
-		IncludeEmptyPorts:  true,
-		IncludeUplinkMACs:  false,
-		PerSwitchSheets:    true,
-		IncludeDiagnostics: true,
+		IncludeEmptyPorts:   true,
+		IncludeUplinkMACs:   false,
+		PerSwitchSheets:     true,
+		IncludeDiagnostics:  true,
+		IncludeAvailableIPs: true,
 	}
 
 	raw, err := BuildExcel(summary, opts)
@@ -34,7 +35,7 @@ func TestBuildExcelWorkbook(t *testing.T) {
 	defer f.Close()
 
 	sheets := f.GetSheetList()
-	wantSheets := []string{"Switch Port Map", "Overview", "SW-CORE-01", "SW-FL2", "SW-GATE", "Unmatched & Notes"}
+	wantSheets := []string{"Switch Port Map", "Overview", "SW-CORE-01", "SW-FL2", "SW-GATE", "Available IPs", "Unmatched & Notes"}
 	if len(sheets) != len(wantSheets) {
 		t.Fatalf("expected %d sheets (%v), got %d (%v)", len(wantSheets), wantSheets, len(sheets), sheets)
 	}
@@ -62,5 +63,11 @@ func TestBuildExcelWorkbook(t *testing.T) {
 	coreRows, err := f.GetRows("SW-CORE-01")
 	if err != nil || len(coreRows) < 30 {
 		t.Fatalf("expected >= 30 rows in SW-CORE-01 sheet, got %d (err=%v)", len(coreRows), err)
+	}
+
+	// Verify Available IPs sheet has subnet summary & free IP list
+	availRows, err := f.GetRows("Available IPs")
+	if err != nil || len(availRows) < 200 {
+		t.Fatalf("expected >= 200 rows in Available IPs sheet, got %d (err=%v)", len(availRows), err)
 	}
 }

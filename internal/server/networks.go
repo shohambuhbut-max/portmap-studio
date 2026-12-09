@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"adviceportmap/internal/discovery"
 	"adviceportmap/internal/models"
 )
 
@@ -177,6 +178,12 @@ func (s *AppServer) handleNetworkLoad(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if len(snap.Summary.Subnets) == 0 {
+		snap.Summary.Subnets = discovery.BuildSubnetAvailability(discovery.AvailabilityInput{
+			Switches: snap.Summary.Switches,
+		})
+	}
+
 	s.mu.Lock()
 	s.lastSummary = snap.Summary
 	s.mu.Unlock()
@@ -282,6 +289,12 @@ func (s *AppServer) handleNetworkImportFile(w http.ResponseWriter, r *http.Reque
 	}
 	if snap.SavedAt.IsZero() {
 		snap.SavedAt = time.Now()
+	}
+
+	if len(snap.Summary.Subnets) == 0 {
+		snap.Summary.Subnets = discovery.BuildSubnetAvailability(discovery.AvailabilityInput{
+			Switches: snap.Summary.Switches,
+		})
 	}
 
 	// Save into local library too & activate immediately

@@ -83,6 +83,10 @@ func RunScan(ctx context.Context, req models.ScanRequest, sink ProgressSink) *mo
 		}
 	}
 
+	var (
+		sweptMu    sync.Mutex
+		sweptCIDRs []string
+	)
 	if opts.ActiveARPSweep && len(opts.Subnets) > 0 {
 		var validCIDRs []string
 		for _, c := range opts.Subnets {
@@ -110,6 +114,9 @@ func RunScan(ctx context.Context, req models.ScanRequest, sink ProgressSink) *mo
 						return
 					}
 					arpStore.AddBatch(entries)
+					sweptMu.Lock()
+					sweptCIDRs = append(sweptCIDRs, c)
+					sweptMu.Unlock()
 					emitLog(sink, "ok", fmt.Sprintf("Subnet %s responded with %d live IP-MAC pairs", c, len(entries)))
 				}(cidr)
 			}
@@ -344,6 +351,26 @@ func RunScan(ctx context.Context, req models.ScanRequest, sink ProgressSink) *mo
 				}
 			}
 		}
+	}
+
+	// Phase 5: Compute available/empty IP addresses per analyzed subnet
+	routerHost := ""
+	if opts.RouterARP.Enabled {
+		routerHost = opts.RouterARP.Host
+	}
+	summary.Subnets = discovery.BuildSubnetAvailability(discovery.AvailabilityInput{
+		SweptCIDRs:   sweptCIDRs,
+		ARPStore:     arpStore,
+		Switches:     summary.Switches,
+		LocalSubnets: discovery.DetectLocalSubnets(),
+		RouterHost:   routerHost,
+	})
+	if len(summary.Subnets) > 0 {
+		totalFree := 0
+		for _, sub := range summary.Subnets {
+			totalFree += sub.AvailableCount
+		}
+		emitLog(sink, "info", fmt.Sprintf("Analyzed %d subnet(s): %d empty/available IP address(es) found", len(summary.Subnets), totalFree))
 	}
 
 	summary.UniqueMACs = len(uniqueMACs)

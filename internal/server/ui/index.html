@@ -32,12 +32,16 @@
           <span class="tab-pill" id="badgeSwitchCount">0</span>
         </button>
         <button class="mode-tab" id="tabResults" data-view="results" role="tab">
-          <span class="tab-step">02</span> Port Map &amp; Export
+          <span class="tab-step">02</span> Port Map
           <span class="tab-pill" id="badgeDeviceCount">0</span>
         </button>
         <button class="mode-tab" id="tabTopology" data-view="topology" role="tab">
-          <span class="tab-step">03</span> Topology Map
+          <span class="tab-step">03</span> Topology
           <span class="tab-pill" id="badgeTopoCount">0</span>
+        </button>
+        <button class="mode-tab" id="tabFreeIps" data-view="freeips" role="tab">
+          <span class="tab-step">04</span> Free IPs
+          <span class="tab-pill" id="badgeFreeIpCount">0</span>
         </button>
       </nav>
 
@@ -70,6 +74,7 @@
               <label class="chk-row"><input type="checkbox" id="expEmptyPorts" /> <span>Include empty/unused ports in each section</span></label>
               <label class="chk-row"><input type="checkbox" id="expUplinkMacs" /> <span>Expand all MACs on Uplink/Trunk ports</span></label>
               <label class="chk-row"><input type="checkbox" id="expPerSwitch" /> <span>Also add separate tab per switch</span></label>
+              <label class="chk-row"><input type="checkbox" id="expAvailableIps" checked /> <span>Include Available / Empty IPs tab</span></label>
               <label class="chk-row"><input type="checkbox" id="expDiagnostics" checked /> <span>Include Unmatched MACs &amp; Notes tab</span></label>
               <div class="popover-actions" style="display:flex;flex-direction:column;gap:7px">
                 <button class="btn btn-export btn-full" id="btnDoExportSave">Save As Excel (.xlsx)...</button>
@@ -533,6 +538,94 @@
               </div>
               <div class="topo-insp-body" id="tiBody"></div>
             </aside>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 4: AVAILABLE / EMPTY IP ADDRESSES ==================== -->
+      <section class="view" id="viewFreeIps">
+        <div class="empty-results" id="emptyFreeIps">
+          <div class="empty-chassis">
+            <div class="empty-ports">
+              <span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+            </div>
+            <h3>No Subnet IP Data Yet</h3>
+            <p>Run a network scan (with Active Subnet L2 ARP Sweep enabled) or launch the 3-switch Demo to inspect every empty, available IP address per subnet.</p>
+            <div class="empty-actions">
+              <button class="btn btn-ink" id="btnFreeIpGoSetup">Configure &amp; Scan</button>
+              <button class="btn btn-primary" id="btnFreeIpDemo">Launch 3-Switch Demo</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="results-content hidden" id="freeIpsContent">
+          <!-- KPI Ribbon -->
+          <div class="kpi-ribbon">
+            <div class="kpi-card">
+              <div class="kpi-label">SUBNETS ANALYZED</div>
+              <div class="kpi-val" id="fipKpiSubnets">0</div>
+              <div class="kpi-sub" id="fipKpiSubnetsSub">&mdash;</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">AVAILABLE IPs</div>
+              <div class="kpi-val" id="fipKpiFree">0</div>
+              <div class="kpi-sub" id="fipKpiFreeSub">in selected subnet</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">USED / OCCUPIED IPs</div>
+              <div class="kpi-val" id="fipKpiUsed">0</div>
+              <div class="kpi-sub" id="fipKpiUsedSub">0% utilized</div>
+            </div>
+            <div class="kpi-card kpi-card-click" id="fipNextCard" title="Click to copy next available IP">
+              <div class="kpi-label">NEXT AVAILABLE IP (CLICK TO COPY)</div>
+              <div class="kpi-val mono" id="fipKpiNext">&mdash;</div>
+              <div class="kpi-sub" id="fipKpiNextSub">Lowest free host in range</div>
+            </div>
+          </div>
+
+          <!-- Subnet Selector Tabs -->
+          <div class="switch-tabs" id="freeIpSubnetTabs" style="margin-bottom:12px"></div>
+
+          <!-- Observed (non-swept) Notice Banner -->
+          <div class="fip-notice hidden" id="fipObservedNotice">
+            <strong>Observed Subnet (Not ARP-Swept):</strong> Used IPs below were seen on switches/devices only. For 100% verified empty IPs, add <span class="mono" id="fipNoticeCidr"></span> on Setup with <em>Active Subnet L2 ARP Sweep</em> enabled and re-scan.
+          </div>
+
+          <!-- Available IPs Workspace Card -->
+          <div class="card table-card">
+            <div class="table-toolbar fip-toolbar">
+              <div class="search-wrap" style="max-width:250px">
+                <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="7" cy="7" r="4.8"/><path d="M10.7 10.7L14 14" stroke-linecap="round"/></svg>
+                <input id="freeIpSearch" class="search-input" type="text" placeholder="Filter IP or device owner..." />
+                <button class="search-clear hidden" id="btnClearFipSearch">&times;</button>
+              </div>
+
+              <div class="fip-range-filter" title="Filter by last octet (e.g. .50 to .150 for cameras)">
+                <span>Range: .</span>
+                <input id="freeIpFrom" class="input input-sm mono fip-octet" type="number" min="1" max="254" value="1" />
+                <span>&ndash; .</span>
+                <input id="freeIpTo" class="input input-sm mono fip-octet" type="number" min="1" max="254" value="254" />
+              </div>
+
+              <div class="filter-pills" id="fipModePills">
+                <button class="pill active" data-fipmode="list">Available List</button>
+                <button class="pill" data-fipmode="grid">Visual Map</button>
+                <button class="pill" data-fipmode="used">Used IPs</button>
+              </div>
+
+              <div class="fip-copy-actions">
+                <button class="btn btn-xs btn-outline" id="btnCopyNext5" title="Copy the next 5 available IPs in the current filter">Copy Next 5</button>
+                <button class="btn btn-xs btn-ink" id="btnCopyAllFree" title="Copy all filtered available IPs to clipboard">Copy All Free</button>
+              </div>
+
+              <div class="row-counter" id="fipCounter">0 IPs</div>
+            </div>
+
+            <!-- Compact Free Contiguous Blocks Strip -->
+            <div class="fip-ranges-strip" id="freeIpRangesBar"></div>
+
+            <!-- Main Display Container -->
+            <div class="fip-body" id="freeIpDisplay"></div>
           </div>
         </div>
       </section>

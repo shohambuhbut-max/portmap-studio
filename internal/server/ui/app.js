@@ -18,6 +18,11 @@
     collapseUplinks: true,
     editingSwitchIdx: -1,
     testStatus: {}, // id -> { state, msg }
+    selectedFreeSubnet: null,
+    freeIpMode: "list", // list | grid | used
+    freeIpSearch: "",
+    freeIpFrom: 1,
+    freeIpTo: 254,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -36,14 +41,17 @@
     $("tabSetup").addEventListener("click", () => switchView("setup"));
     $("tabResults").addEventListener("click", () => switchView("results"));
     $("tabTopology").addEventListener("click", () => switchView("topology"));
+    $("tabFreeIps").addEventListener("click", () => switchView("freeips"));
     $("btnEmptyGoSetup").addEventListener("click", () => switchView("setup"));
     $("btnTopoGoSetup").addEventListener("click", () => switchView("setup"));
+    $("btnFreeIpGoSetup").addEventListener("click", () => switchView("setup"));
     $("btnDemoToSetup").addEventListener("click", () => switchView("setup"));
 
     // Demo buttons
     $("btnLoadDemo").addEventListener("click", loadDemoData);
     $("btnEmptyDemo").addEventListener("click", loadDemoData);
     $("btnTopoDemo").addEventListener("click", loadDemoData);
+    $("btnFreeIpDemo").addEventListener("click", loadDemoData);
 
     // Initialize interactive topology module
     if (window.AdviceTopology) {
@@ -217,6 +225,50 @@
       renderPortInspector();
       renderPortTable();
     });
+
+    // Available IPs View Controls
+    $("freeIpSearch").addEventListener("input", (e) => {
+      state.freeIpSearch = e.target.value.trim();
+      $("btnClearFipSearch").classList.toggle("hidden", !state.freeIpSearch);
+      renderFreeIpsDisplay();
+    });
+    $("btnClearFipSearch").addEventListener("click", () => {
+      $("freeIpSearch").value = "";
+      state.freeIpSearch = "";
+      $("btnClearFipSearch").classList.add("hidden");
+      renderFreeIpsDisplay();
+    });
+    const onRangeChange = () => {
+      const a = Math.max(1, Math.min(254, Number($("freeIpFrom").value) || 1));
+      const b = Math.max(1, Math.min(254, Number($("freeIpTo").value) || 254));
+      state.freeIpFrom = Math.min(a, b);
+      state.freeIpTo = Math.max(a, b);
+      renderFreeIpsDisplay();
+    };
+    $("freeIpFrom").addEventListener("input", onRangeChange);
+    $("freeIpTo").addEventListener("input", onRangeChange);
+    $("fipModePills").querySelectorAll(".pill").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        $("fipModePills").querySelectorAll(".pill").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        state.freeIpMode = btn.dataset.fipmode;
+        renderFreeIpsDisplay();
+      });
+    });
+    $("fipNextCard").addEventListener("click", () => {
+      const ip = $("fipKpiNext").textContent.trim();
+      if (ip && ip !== "—" && ip !== "None") copyText(ip, `Copied next free IP: ${ip}`);
+    });
+    $("btnCopyNext5").addEventListener("click", () => {
+      const ips = getFilteredFreeIPs().slice(0, 5);
+      if (!ips.length) { toast("No available IPs match the current filter.", "err"); return; }
+      copyText(ips.join("\n"), `Copied next ${ips.length} available IP(s)`);
+    });
+    $("btnCopyAllFree").addEventListener("click", () => {
+      const ips = getFilteredFreeIPs();
+      if (!ips.length) { toast("No available IPs match the current filter.", "err"); return; }
+      copyText(ips.join("\n"), `Copied all ${ips.length} available IP(s)`);
+    });
   }
 
   function switchView(v) {
@@ -224,9 +276,11 @@
     $("tabSetup").classList.toggle("active", v === "setup");
     $("tabResults").classList.toggle("active", v === "results");
     $("tabTopology").classList.toggle("active", v === "topology");
+    $("tabFreeIps").classList.toggle("active", v === "freeips");
     $("viewSetup").classList.toggle("active", v === "setup");
     $("viewResults").classList.toggle("active", v === "results");
     $("viewTopology").classList.toggle("active", v === "topology");
+    $("viewFreeIps").classList.toggle("active", v === "freeips");
     if (v === "topology" && window.AdviceTopology) {
       window.AdviceTopology.onViewShown();
     }
@@ -236,6 +290,11 @@
     $("badgeSwitchCount").textContent = String(state.switches.length);
     const devCount = state.summary ? (state.summary.accessDevices || state.summary.totalDevices) : 0;
     $("badgeDeviceCount").textContent = String(devCount);
+    let totalFree = 0;
+    if (state.summary && state.summary.subnets) {
+      state.summary.subnets.forEach((s) => { totalFree += s.availableCount || 0; });
+    }
+    $("badgeFreeIpCount").textContent = String(totalFree);
     $("btnExportMenu").style.opacity = state.summary ? "1" : "0.72";
     $("btnSaveNetwork").style.opacity = state.summary ? "1" : "0.62";
   }
@@ -983,6 +1042,7 @@
     renderRackVisualizer();
     renderPortInspector();
     renderPortTable();
+    renderFreeIpsView();
     updateBadges();
     if (window.AdviceTopology) {
       window.AdviceTopology.loadFromServer(sum);
@@ -1441,6 +1501,325 @@
       </tr>`;
   }
 
+  // ==================== AVAILABLE / EMPTY IP ADDRESSES ====================
+  function getActiveFreeSubnet() {
+    const subs = (state.summary && state.summary.subnets) || [];
+    if (!subs.length) return null;
+    const found = subs.find((s) => s.cidr === state.selectedFreeSubnet);
+    return found || subs[0];
+  }
+
+  function lastOctet(ip) {
+    const parts = String(ip || "").split(".");
+    return parts.length === 4 ? Number(parts[3]) : 0;
+  }
+
+  function getFilteredFreeIPs() {
+    const sub = getActiveFreeSubnet();
+    if (!sub) return [];
+    const q = state.freeIpSearch.toLowerCase();
+    return (sub.availableIps || []).filter((ip) => {
+      const oct = lastOctet(ip);
+      if (oct < state.freeIpFrom || oct > state.freeIpTo) return false;
+      if (q && !ip.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }
+
+  function renderFreeIpsView() {
+    const subs = (state.summary && state.summary.subnets) || [];
+    if (!subs.length) {
+      $("emptyFreeIps").classList.remove("hidden");
+      $("freeIpsContent").classList.add("hidden");
+      return;
+    }
+    $("emptyFreeIps").classList.add("hidden");
+    $("freeIpsContent").classList.remove("hidden");
+
+    if (!state.selectedFreeSubnet || !subs.some((s) => s.cidr === state.selectedFreeSubnet)) {
+      state.selectedFreeSubnet = subs[0].cidr;
+    }
+
+    const sweptCount = subs.filter((s) => s.swept).length;
+    $("fipKpiSubnets").textContent = String(subs.length);
+    $("fipKpiSubnetsSub").textContent = sweptCount > 0
+      ? `${sweptCount} ARP-swept, ${subs.length - sweptCount} observed`
+      : `${subs.length} observed from switches`;
+
+    // Render subnet tabs
+    const tabsEl = $("freeIpSubnetTabs");
+    tabsEl.innerHTML = subs
+      .map((s) => {
+        const active = s.cidr === state.selectedFreeSubnet ? "active" : "";
+        const utilPct = s.totalUsable > 0 ? Math.round((s.usedCount * 100) / s.totalUsable) : 0;
+        const badge = s.swept
+          ? `<span class="fip-badge fip-badge-swept">ARP Swept</span>`
+          : `<span class="fip-badge fip-badge-obs">Observed</span>`;
+        return `
+          <div class="sw-tab fip-sub-tab ${active}" data-cidr="${esc(s.cidr)}">
+            <div>
+              <div class="sw-tab-title mono">${esc(s.cidr)} ${badge}</div>
+              <div class="sw-tab-meta">${s.availableCount} free &bull; ${s.usedCount} used (${utilPct}%)</div>
+              <div class="fip-mini-bar"><div class="fip-mini-fill" style="width:${utilPct}%"></div></div>
+            </div>
+          </div>`;
+      })
+      .join("");
+
+    tabsEl.querySelectorAll(".fip-sub-tab").forEach((el) => {
+      el.addEventListener("click", () => {
+        state.selectedFreeSubnet = el.dataset.cidr;
+        renderFreeIpsView();
+      });
+    });
+
+    renderFreeIpsDisplay();
+  }
+
+  function renderFreeIpsDisplay() {
+    const sub = getActiveFreeSubnet();
+    if (!sub) return;
+
+    const totalAllFree = (state.summary.subnets || []).reduce((acc, s) => acc + (s.availableCount || 0), 0);
+    const utilPct = sub.totalUsable > 0 ? ((sub.usedCount * 100) / sub.totalUsable).toFixed(1) : "0.0";
+    $("fipKpiFree").textContent = String(sub.availableCount);
+    $("fipKpiFreeSub").textContent = `${sub.availableCount} of ${sub.totalUsable} in ${sub.cidr} (${totalAllFree} total)`;
+    $("fipKpiUsed").textContent = String(sub.usedCount);
+    $("fipKpiUsedSub").textContent = `${utilPct}% utilized in ${sub.cidr}`;
+
+    // Observed notice
+    const noticeEl = $("fipObservedNotice");
+    noticeEl.classList.toggle("hidden", !!sub.swept);
+    if (!sub.swept) $("fipNoticeCidr").textContent = sub.cidr;
+
+    const filteredFree = getFilteredFreeIPs();
+    $("fipKpiNext").textContent = filteredFree.length ? filteredFree[0] : "None";
+    $("fipKpiNextSub").textContent = filteredFree.length
+      ? `Click card to copy • ${filteredFree.length} matching filter`
+      : "No free IPs in selected range";
+
+    // Render compact contiguous free ranges bar
+    const rangesEl = $("freeIpRangesBar");
+    const ranges = sub.freeRanges || [];
+    if (!ranges.length) {
+      rangesEl.innerHTML = `<span class="fip-range-label">No free ranges in this subnet.</span>`;
+    } else {
+      const chips = ranges.slice(0, 28).map((r) => {
+        const sOct = lastOctet(r.start);
+        const eOct = lastOctet(r.end);
+        const label = r.count === 1 ? `.${sOct}` : `.${sOct}&ndash;.${eOct} (${r.count})`;
+        const active = state.freeIpFrom === sOct && state.freeIpTo === eOct ? "active" : "";
+        return `<button class="fip-range-chip mono ${active}" data-s="${sOct}" data-e="${eOct}" title="Click to filter to ${esc(r.start)}${r.count > 1 ? " - " + esc(r.end) : ""}">${label}</button>`;
+      }).join("");
+      const more = ranges.length > 28 ? `<span class="fip-range-more">+${ranges.length - 28} more blocks</span>` : "";
+      const resetBtn = (state.freeIpFrom !== 1 || state.freeIpTo !== 254)
+        ? `<button class="fip-range-reset" id="btnResetOctetRange">Reset .1&ndash;.254</button>`
+        : "";
+      rangesEl.innerHTML = `<span class="fip-range-label">Free Blocks:</span>${chips}${more}${resetBtn}`;
+
+      rangesEl.querySelectorAll(".fip-range-chip").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const s = Number(btn.dataset.s);
+          const e = Number(btn.dataset.e);
+          if (state.freeIpFrom === s && state.freeIpTo === e) {
+            state.freeIpFrom = 1;
+            state.freeIpTo = 254;
+          } else {
+            state.freeIpFrom = s;
+            state.freeIpTo = e;
+          }
+          $("freeIpFrom").value = String(state.freeIpFrom);
+          $("freeIpTo").value = String(state.freeIpTo);
+          renderFreeIpsDisplay();
+        });
+      });
+      const rBtn = $("btnResetOctetRange");
+      if (rBtn) {
+        rBtn.addEventListener("click", () => {
+          state.freeIpFrom = 1;
+          state.freeIpTo = 254;
+          $("freeIpFrom").value = "1";
+          $("freeIpTo").value = "254";
+          renderFreeIpsDisplay();
+        });
+      }
+    }
+
+    const bodyEl = $("freeIpDisplay");
+    const q = state.freeIpSearch.toLowerCase();
+
+    if (state.freeIpMode === "list") {
+      $("fipCounter").textContent = `${filteredFree.length} available IP${filteredFree.length === 1 ? "" : "s"}`;
+      if (!filteredFree.length) {
+        bodyEl.innerHTML = `<div class="fip-empty">No empty/available IP addresses match the current filter.</div>`;
+        return;
+      }
+      bodyEl.innerHTML = `
+        <div class="fip-list-grid">
+          ${filteredFree
+            .map((ip, idx) => `
+              <button class="fip-ip-item" data-copy-ip="${esc(ip)}" title="Click to copy ${esc(ip)}">
+                <span class="fip-ip-num">${idx + 1}</span>
+                <span class="fip-ip-addr mono">${esc(ip)}</span>
+                <span class="fip-ip-tag">FREE</span>
+              </button>`)
+            .join("")}
+        </div>`;
+      bodyEl.querySelectorAll("[data-copy-ip]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const ip = btn.dataset.copyIp;
+          copyText(ip, `Copied ${ip}`);
+          btn.classList.add("copied");
+          setTimeout(() => btn.classList.remove("copied"), 900);
+        });
+      });
+      return;
+    }
+
+    if (state.freeIpMode === "grid") {
+      // Build merged ordered list of every usable host in this subnet (within octet filter)
+      const usedByIp = new Map();
+      (sub.usedIps || []).forEach((u) => usedByIp.set(u.ip, u));
+      const allHosts = [];
+      (sub.availableIps || []).forEach((ip) => allHosts.push({ ip, free: true }));
+      (sub.usedIps || []).forEach((u) => allHosts.push({ ip: u.ip, free: false, used: u }));
+      allHosts.sort((a, b) => ipToInt(a.ip) - ipToInt(b.ip));
+
+      const visible = allHosts.filter((h) => {
+        const oct = lastOctet(h.ip);
+        if (oct < state.freeIpFrom || oct > state.freeIpTo) return false;
+        if (!q) return true;
+        if (h.ip.toLowerCase().includes(q)) return true;
+        if (h.used && ((h.used.label || "").toLowerCase().includes(q) || (h.used.mac || "").toLowerCase().includes(q))) return true;
+        return false;
+      });
+
+      const visFree = visible.filter((h) => h.free).length;
+      $("fipCounter").textContent = `${visFree} free / ${visible.length} shown`;
+      if (!visible.length) {
+        bodyEl.innerHTML = `<div class="fip-empty">No IPs match the current filter.</div>`;
+        return;
+      }
+
+      const legend = `
+        <div class="fip-map-legend">
+          <span><i class="fleg fleg-free"></i>Available (click to copy)</span>
+          <span><i class="fleg fleg-sw"></i>Switch</span>
+          <span><i class="fleg fleg-dev"></i>Connected Device</span>
+          <span><i class="fleg fleg-gw"></i>Gateway / PC</span>
+          <span><i class="fleg fleg-arp"></i>Active ARP Host</span>
+        </div>`;
+
+      const tiles = visible
+        .map((h) => {
+          const oct = lastOctet(h.ip);
+          if (h.free) {
+            return `<button class="fip-tile fip-tile-free mono" data-copy-ip="${esc(h.ip)}" title="${esc(h.ip)} — Available (click to copy)">.${oct}</button>`;
+          }
+          const kind = h.used.kind || "arp";
+          const tip = `${h.ip} — ${h.used.label || "Occupied"}${h.used.mac ? " [" + h.used.mac + "]" : ""}`;
+          return `<div class="fip-tile fip-tile-${esc(kind)} mono" title="${esc(tip)}">.${oct}</div>`;
+        })
+        .join("");
+
+      bodyEl.innerHTML = `${legend}<div class="fip-map-grid">${tiles}</div>`;
+      bodyEl.querySelectorAll("[data-copy-ip]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const ip = btn.dataset.copyIp;
+          copyText(ip, `Copied ${ip}`);
+          btn.classList.add("copied");
+          setTimeout(() => btn.classList.remove("copied"), 900);
+        });
+      });
+      return;
+    }
+
+    // "used" mode: clean searchable table of occupied IPs in this subnet
+    const usedFiltered = (sub.usedIps || []).filter((u) => {
+      const oct = lastOctet(u.ip);
+      if (oct < state.freeIpFrom || oct > state.freeIpTo) return false;
+      if (!q) return true;
+      return (
+        u.ip.toLowerCase().includes(q) ||
+        (u.label || "").toLowerCase().includes(q) ||
+        (u.mac || "").toLowerCase().includes(q) ||
+        (u.kind || "").toLowerCase().includes(q)
+      );
+    });
+    $("fipCounter").textContent = `${usedFiltered.length} used IP${usedFiltered.length === 1 ? "" : "s"}`;
+    if (!usedFiltered.length) {
+      bodyEl.innerHTML = `<div class="fip-empty">No occupied IP addresses match the current filter.</div>`;
+      return;
+    }
+    const kindBadge = (k) => {
+      switch (k) {
+        case "switch": return `<span class="badge badge-sw">Switch</span>`;
+        case "device": return `<span class="badge badge-dev">Device</span>`;
+        case "gateway": return `<span class="badge badge-gw">Gateway</span>`;
+        case "local": return `<span class="badge badge-gw">This PC</span>`;
+        default: return `<span class="badge badge-empty">ARP Host</span>`;
+      }
+    };
+    bodyEl.innerHTML = `
+      <div class="table-scroll">
+        <table class="port-table">
+          <thead>
+            <tr>
+              <th style="width:160px">IP Address</th>
+              <th style="width:120px">Type</th>
+              <th>Device / Owner</th>
+              <th style="width:180px">MAC Address</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${usedFiltered
+              .map((u) => `
+                <tr>
+                  <td><strong class="mono copyable" data-copy-ip="${esc(u.ip)}" title="Click to copy IP">${esc(u.ip)}</strong></td>
+                  <td>${kindBadge(u.kind)}</td>
+                  <td>${esc(u.label || "—")}</td>
+                  <td><span class="mono">${esc(u.mac || "—")}</span></td>
+                </tr>`)
+              .join("")}
+          </tbody>
+        </table>
+      </div>`;
+    bodyEl.querySelectorAll("[data-copy-ip]").forEach((el) => {
+      el.addEventListener("click", () => copyText(el.dataset.copyIp, `Copied ${el.dataset.copyIp}`));
+    });
+  }
+
+  function ipToInt(ip) {
+    return String(ip || "").split(".").reduce((acc, o) => ((acc << 8) + (Number(o) || 0)) >>> 0, 0);
+  }
+
+  function copyText(text, successMsg) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(
+        () => toast(successMsg || "Copied to clipboard", "ok"),
+        () => fallbackCopy(text, successMsg)
+      );
+    } else {
+      fallbackCopy(text, successMsg);
+    }
+  }
+
+  function fallbackCopy(text, successMsg) {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+      document.execCommand("copy");
+      toast(successMsg || "Copied to clipboard", "ok");
+    } catch (_) {
+      toast("Clipboard copy failed", "err");
+    }
+    ta.remove();
+  }
+
   // ==================== EXCEL EXPORT ====================
   async function exportExcel(quickDesktop = false) {
     $("exportPopover").classList.add("hidden");
@@ -1452,6 +1831,7 @@
       perSwitchSheets: $("expPerSwitch").checked,
       includeEmptyPorts: $("expEmptyPorts").checked,
       includeUplinkMacs: $("expUplinkMacs").checked,
+      includeAvailableIps: $("expAvailableIps").checked,
       includeDiagnostics: $("expDiagnostics").checked,
     };
 
