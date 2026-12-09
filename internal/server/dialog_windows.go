@@ -14,6 +14,7 @@ import (
 var (
 	modcomdlg32              = syscall.NewLazyDLL("comdlg32.dll")
 	procGetSaveFileName      = modcomdlg32.NewProc("GetSaveFileNameW")
+	procGetOpenFileName      = modcomdlg32.NewProc("GetOpenFileNameW")
 	procCommDlgExtendedError = modcomdlg32.NewProc("CommDlgExtendedError")
 
 	modole32           = syscall.NewLazyDLL("ole32.dll")
@@ -55,6 +56,7 @@ type openFileName struct {
 const (
 	ofnOverwritePrompt = 0x00000002
 	ofnPathMustExist   = 0x00000800
+	ofnFileMustExist   = 0x00001000
 	ofnNoChangeDir     = 0x00000008
 	ofnExplorer        = 0x00080000
 )
@@ -112,6 +114,46 @@ func ShowSaveFileDialog(ownerHwnd uintptr, title, defaultName, filterStr, defExt
 			return "", true, nil
 		}
 		return "", false, fmt.Errorf("Windows Save As dialog failed (code 0x%X)", errCode)
+	}
+	return syscall.UTF16ToString(fileBuf), false, nil
+}
+
+// ShowOpenFileDialog displays a modal native Windows "Open File" dialog on a locked STA thread.
+func ShowOpenFileDialog(ownerHwnd uintptr, title, filterStr string) (string, bool, error) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	hr, _, _ := procCoInitializeEx.Call(0, coinitApartmentThreaded)
+	if hr == 0 || hr == 1 {
+		defer procCoUninitialize.Call()
+	}
+
+	if ownerHwnd == 0 {
+		fg, _, _ := procGetForegroundWindow.Call()
+		ownerHwnd = fg
+	}
+
+	fileBuf := make([]uint16, 1024)
+	filterUTF16 := utf16WithNulls(filterStr)
+	titleUTF16, _ := syscall.UTF16PtrFromString(title)
+
+	ofn := openFileName{
+		lStructSize: uint32(unsafe.Sizeof(openFileName{})),
+		hwndOwner:   ownerHwnd,
+		lpstrFilter: &filterUTF16[0],
+		lpstrFile:   &fileBuf[0],
+		nMaxFile:    uint32(len(fileBuf)),
+		lpstrTitle:  titleUTF16,
+		flags:       ofnFileMustExist | ofnPathMustExist | ofnNoChangeDir | ofnExplorer,
+	}
+
+	ret, _, _ := procGetOpenFileName.Call(uintptr(unsafe.Pointer(&ofn)))
+	if ret == 0 {
+		errCode, _, _ := procCommDlgExtendedError.Call()
+		if errCode == 0 {
+			return "", true, nil
+		}
+		return "", false, fmt.Errorf("Windows Open dialog failed (code 0x%X)", errCode)
 	}
 	return syscall.UTF16ToString(fileBuf), false, nil
 }

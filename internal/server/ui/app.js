@@ -7,6 +7,8 @@
     subnets: [],
     selectedSubnets: new Set(),
     profiles: [],
+    savedNetworks: [],
+    activeSnapshot: null, // SavedNetworkMeta when viewing a loaded snapshot
     scanning: false,
     summary: null,
     selectedSwitchId: "ALL",
@@ -24,7 +26,7 @@
   async function init() {
     bindEvents();
     connectSSE();
-    await Promise.all([loadSubnets(), loadProfiles(), loadExistingResults()]);
+    await Promise.all([loadSubnets(), loadProfiles(), loadSavedNetworks(), loadExistingResults()]);
     renderSwitchList();
     updateBadges();
   }
@@ -60,6 +62,29 @@
         },
       });
     }
+
+    // Save Network Snapshots
+    $("btnSaveNetwork").addEventListener("click", openSaveNetModal);
+    $("btnCloseSaveNet").addEventListener("click", () => $("saveNetModal").classList.add("hidden"));
+    $("btnCancelSaveNet").addEventListener("click", () => $("saveNetModal").classList.add("hidden"));
+    $("btnConfirmSaveNet").addEventListener("click", () => saveCurrentNetwork(false));
+    $("btnSaveNetToFile").addEventListener("click", () => saveCurrentNetwork(true));
+    $("btnImportNetworkFile").addEventListener("click", importNetworkFile);
+    $("btnSnapRescan").addEventListener("click", () => {
+      if (!state.switches.length) {
+        toast("This snapshot has no switch targets saved; add switches on Setup.", "err");
+        switchView("setup");
+        return;
+      }
+      startScan();
+    });
+    $("btnSnapExportFile").addEventListener("click", () => {
+      if (state.activeSnapshot) {
+        $("snName").value = state.activeSnapshot.name || "";
+        $("snNotes").value = state.activeSnapshot.notes || "";
+      }
+      saveCurrentNetwork(true);
+    });
 
     // Scan CTA
     $("btnScanNow").addEventListener("click", () => {
@@ -181,6 +206,7 @@
     const devCount = state.summary ? (state.summary.accessDevices || state.summary.totalDevices) : 0;
     $("badgeDeviceCount").textContent = String(devCount);
     $("btnExportMenu").style.opacity = state.summary ? "1" : "0.72";
+    $("btnSaveNetwork").style.opacity = state.summary ? "1" : "0.62";
   }
 
   // ==================== SUBNETS & PROFILES ====================
@@ -628,9 +654,10 @@
           setScanningUI(false);
           setProgress(100, "COMPLETE");
           $("telemetryLed").className = "status-led ok";
+          state.activeSnapshot = null;
           applySummary(ev.summary);
           switchView("results");
-          toast(`Scan finished: ${ev.summary.matchedDevices}/${ev.summary.totalDevices} MACs matched to IPs.`, "ok");
+          toast(`Scan finished: ${ev.summary.accessMatched}/${ev.summary.accessDevices} access devices matched. Click "Save Network" to keep this scan!`, "ok");
         }
       } catch (_) {}
     };
@@ -698,12 +725,200 @@
     try {
       const res = await fetch("/api/demo", { method: "POST" });
       const sum = await res.json();
+      state.activeSnapshot = null;
       applySummary(sum);
       switchView("results");
       toast("Loaded 3-switch Advice Demo Network. Click any port or Export Excel!", "ok");
     } catch (err) {
       toast("Failed to load demo: " + err.message, "err");
     }
+  }
+
+  // ==================== SAVED NETWORK SNAPSHOTS ====================
+  async function loadSavedNetworks() {
+    try {
+      const res = await fetch("/api/networks");
+      state.savedNetworks = (await res.json()) || [];
+      renderSavedNetworks();
+    } catch (_) {}
+  }
+
+  function renderSavedNetworks() {
+    const el = $("savedNetList");
+    $("savedNetCount").textContent = String(state.savedNetworks.length);
+    if (!state.savedNetworks.length) {
+      el.innerHTML = `<div class="saved-net-empty">No saved networks yet. After scanning a site, click <strong>Save Network</strong> in the top bar to store it here.</div>`;
+      return;
+    }
+    el.innerHTML = state.savedNetworks
+      .map((n) => {
+        const dt = n.scannedAt ? new Date(n.scannedAt).toLocaleString([], { month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit" }) : "";
+        const poe = n.totalPoeWatts > 0 ? ` • ${n.totalPoeWatts.toFixed(0)}W` : "";
+        const activeCls = state.activeSnapshot && state.activeSnapshot.id === n.id ? "active-snap" : "";
+        return `
+          <div class="saved-net-chip ${activeCls}">
+            <div class="saved-net-info" data-open-net="${esc(n.id)}" title="${esc(n.notes || "Click to open saved network")}">
+              <div class="saved-net-name">${esc(n.name)}</div>
+              <div class="saved-net-meta">${n.switchCount} sw &bull; ${n.accessDevices} dev${esc(poe)} &bull; ${esc(dt)}</div>
+            </div>
+            <button class="btn btn-xs btn-ink" data-open-net="${esc(n.id)}">Open</button>
+            <button class="btn btn-xs btn-ghost-danger" data-del-net="${esc(n.id)}" title="Delete saved network">&times;</button>
+          </div>`;
+      })
+      .join("");
+
+    el.querySelectorAll("[data-open-net]").forEach((btn) => {
+      btn.addEventListener("click", () => openSavedNetwork(btn.dataset.openNet));
+    });
+    el.querySelectorAll("[data-del-net]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        deleteSavedNetwork(btn.dataset.delNet);
+      });
+    });
+  }
+
+  function openSaveNetModal() {
+    if (!state.summary) {
+      toast("Run a scan (or load Demo) first before saving a network.", "err");
+      return;
+    }
+    $("snName").value = state.activeSnapshot?.name || $("profileSelect").value || `Site ${new Date().toISOString().slice(0, 10)}`;
+    $("snNotes").value = state.activeSnapshot?.notes || "";
+    $("saveNetModal").classList.remove("hidden");
+    $("snName").focus();
+    $("snName").select();
+  }
+
+  async function saveCurrentNetwork(toFile) {
+    const name = $("snName").value.trim() || `Site ${new Date().toISOString().slice(0, 10)}`;
+    const notes = $("snNotes").value.trim();
+    $("saveNetModal").classList.add("hidden");
+
+    const payload = {
+      name,
+      notes,
+      switches: state.switches,
+      options: buildScanOptions(),
+    };
+    try {
+      if (toFile) {
+        const res = await fetch("/api/networks/export-file", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (data.cancelled) return;
+        if (data.error) throw new Error(data.error);
+        toastWithActions(`Exported network snapshot (${Math.round(data.bytes / 1024)} KB)`, data.path);
+      } else {
+        const res = await fetch("/api/networks", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (data.error) throw new Error(data.error);
+        state.savedNetworks = data.networks || [];
+        state.activeSnapshot = data.saved;
+        renderSavedNetworks();
+        updateSnapshotBanner();
+        toast(`Saved network "${name}" to library!`, "ok");
+      }
+    } catch (err) {
+      toast("Failed to save network: " + err.message, "err");
+    }
+  }
+
+  async function openSavedNetwork(id) {
+    try {
+      const res = await fetch("/api/networks/load", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id }),
+      });
+      const snap = await res.json();
+      if (snap.error) throw new Error(snap.error);
+      applyLoadedSnapshot(snap);
+      toast(`Loaded saved network "${snap.name}" (${snap.switchCount} switches) — no re-scan needed!`, "ok");
+    } catch (err) {
+      toast("Failed to open saved network: " + err.message, "err");
+    }
+  }
+
+  async function importNetworkFile() {
+    try {
+      const res = await fetch("/api/networks/import-file", { method: "POST" });
+      const data = await res.json();
+      if (data.cancelled) return;
+      if (data.error) throw new Error(data.error);
+      if (data.networks) {
+        state.savedNetworks = data.networks;
+        renderSavedNetworks();
+      }
+      if (data.loaded) {
+        applyLoadedSnapshot(data.loaded);
+        toast(`Imported & opened "${data.loaded.name}"!`, "ok");
+      }
+    } catch (err) {
+      toast("Import failed: " + err.message, "err");
+    }
+  }
+
+  function applyLoadedSnapshot(snap) {
+    state.activeSnapshot = {
+      id: snap.id,
+      name: snap.name,
+      notes: snap.notes,
+      savedAt: snap.savedAt,
+      scannedAt: snap.scannedAt,
+      switchCount: snap.switchCount,
+      accessDevices: snap.accessDevices,
+      totalPoeWatts: snap.totalPoeWatts,
+    };
+    if (snap.switches && snap.switches.length) {
+      state.switches = JSON.parse(JSON.stringify(snap.switches));
+      renderSwitchList();
+    }
+    if (snap.options) {
+      $("optLocalArp").checked = !!snap.options.useLocalArp;
+      $("optActiveSweep").checked = !!snap.options.activeArpSweep;
+      $("optResolveDns").checked = !!snap.options.resolveDns;
+      $("optFingerprint").checked = snap.options.fingerprintDevices !== false;
+      if (snap.options.uplinkThreshold) $("optUplinkThresh").value = snap.options.uplinkThreshold;
+      if (snap.options.timeoutSeconds) $("optTimeout").value = snap.options.timeoutSeconds;
+    }
+    renderSavedNetworks();
+    applySummary(snap.summary);
+    switchView("results");
+  }
+
+  async function deleteSavedNetwork(id) {
+    const item = state.savedNetworks.find((n) => n.id === id);
+    if (!confirm(`Delete saved network "${item ? item.name : id}"?`)) return;
+    const res = await fetch(`/api/networks?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+    state.savedNetworks = (await res.json()) || [];
+    if (state.activeSnapshot && state.activeSnapshot.id === id) {
+      state.activeSnapshot = null;
+      updateSnapshotBanner();
+    }
+    renderSavedNetworks();
+    toast("Deleted saved network.", "ok");
+  }
+
+  function updateSnapshotBanner() {
+    const el = $("snapshotBanner");
+    if (!state.activeSnapshot) {
+      el.classList.add("hidden");
+      return;
+    }
+    const dt = state.activeSnapshot.scannedAt
+      ? new Date(state.activeSnapshot.scannedAt).toLocaleString()
+      : "";
+    const note = state.activeSnapshot.notes ? ` — ${state.activeSnapshot.notes}` : "";
+    $("snapshotBannerText").innerHTML = `<strong>SAVED NETWORK:</strong> ${esc(state.activeSnapshot.name)}${esc(note)} &bull; <span class="mono">Scanned ${esc(dt)}</span>`;
+    el.classList.remove("hidden");
   }
 
   async function loadExistingResults() {
@@ -725,6 +940,7 @@
     $("emptyResults").classList.add("hidden");
     $("resultsContent").classList.remove("hidden");
     $("demoBanner").classList.toggle("hidden", !sum.isDemo);
+    updateSnapshotBanner();
 
     renderKPIs();
     renderSwitchTabs();

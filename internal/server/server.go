@@ -35,6 +35,7 @@ type AppServer struct {
 	cancelScan  context.CancelFunc
 	subscribers map[chan models.ScanEvent]struct{}
 	profilePath string
+	networksDir string
 }
 
 // SetOwnerWindow stores the native Win32 HWND so Save As dialogs open modally on top of the app window.
@@ -53,6 +54,7 @@ func NewAppServer() *AppServer {
 	return &AppServer{
 		subscribers: make(map[chan models.ScanEvent]struct{}),
 		profilePath: filepath.Join(dir, "advice-portmap-profiles.json"),
+		networksDir: filepath.Join(dir, "saved-networks"),
 	}
 }
 
@@ -79,6 +81,10 @@ func (s *AppServer) Start() (string, *http.Server, error) {
 	mux.HandleFunc("/api/export/download", s.handleExportDownload)
 	mux.HandleFunc("/api/open-file", s.handleOpenFile)
 	mux.HandleFunc("/api/profiles", s.handleProfiles)
+	mux.HandleFunc("/api/networks", s.handleNetworks)
+	mux.HandleFunc("/api/networks/load", s.handleNetworkLoad)
+	mux.HandleFunc("/api/networks/export-file", s.handleNetworkExportFile)
+	mux.HandleFunc("/api/networks/import-file", s.handleNetworkImportFile)
 
 	subUI, err := fs.Sub(uiFS, "ui")
 	if err != nil {

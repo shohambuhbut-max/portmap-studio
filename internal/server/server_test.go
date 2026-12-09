@@ -16,7 +16,9 @@ import (
 
 func TestServerEndToEnd(t *testing.T) {
 	srv := NewAppServer()
-	srv.profilePath = filepath.Join(t.TempDir(), "profiles.json")
+	tmp := t.TempDir()
+	srv.profilePath = filepath.Join(tmp, "profiles.json")
+	srv.networksDir = filepath.Join(tmp, "saved-networks")
 
 	url, httpSrv, err := srv.Start()
 	if err != nil {
@@ -104,4 +106,48 @@ func TestServerEndToEnd(t *testing.T) {
 	if topo.Stats.SwitchNodes != 3 || topo.Stats.ExternalNodes != 1 || topo.Stats.SwitchLinks != 3 {
 		t.Fatalf("unexpected topology stats: %+v", topo.Stats)
 	}
+
+	// 6. Save Network Snapshot -> wipe in-memory summary -> Load Saved Network offline!
+	saveReq, _ := json.Marshal(map[string]any{
+		"name":  "Test Site Alpha",
+		"notes": "Offline verification",
+	})
+	resp, err = http.Post(url+"/api/networks", "application/json", bytes.NewReader(saveReq))
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("POST /api/networks failed: err=%v status=%v", err, resp)
+	}
+	var saveResp struct {
+		Saved    models.SavedNetworkMeta   `json:"saved"`
+		Networks []models.SavedNetworkMeta `json:"networks"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&saveResp)
+	resp.Body.Close()
+	if saveResp.Saved.ID == "" || len(saveResp.Networks) != 1 {
+		t.Fatalf("unexpected save network response: %+v", saveResp)
+	}
+
+	// Clear in-memory summary to simulate restarting the app
+	srv.mu.Lock()
+	srv.lastSummary = nil
+	srv.mu.Unlock()
+
+	loadReq, _ := json.Marshal(map[string]any{"id": saveResp.Saved.ID})
+	resp, err = http.Post(url+"/api/networks/load", "application/json", bytes.NewReader(loadReq))
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("POST /api/networks/load failed: err=%v", err)
+	}
+	var loaded models.SavedNetwork
+	_ = json.NewDecoder(resp.Body).Decode(&loaded)
+	resp.Body.Close()
+	if loaded.Summary == nil || loaded.Summary.TotalSwitches != 3 {
+		t.Fatalf("reloaded snapshot missing summary: %+v", loaded)
+	}
+
+	// Delete saved network cleanly
+	delReq, _ := http.NewRequest(http.MethodDelete, url+"/api/networks?id="+saveResp.Saved.ID, nil)
+	resp, err = http.DefaultClient.Do(delReq)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("DELETE /api/networks failed: err=%v", err)
+	}
+	resp.Body.Close()
 }

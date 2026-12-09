@@ -50,6 +50,13 @@
           <span class="btn-dot" id="scanBtnDot"></span>
           <span id="scanBtnText">Scan Switches</span>
         </button>
+        <button class="btn btn-outline" id="btnSaveNetwork" title="Save the current scanned network to reopen later without re-scanning">
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6">
+            <path d="M3 2.5h8l2.5 2.5v8.5a1 1 0 01-1 1h-9a1 1 0 01-1-1v-10a1 1 0 011-1z" stroke-linejoin="round"/>
+            <path d="M5 2.5v4h5v-4M5 13.5v-4h6v4" stroke-linejoin="round"/>
+          </svg>
+          Save Network
+        </button>
         <div class="export-wrap">
           <button class="btn btn-export" id="btnExportMenu">
             <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6">
@@ -89,6 +96,20 @@
         <div class="setup-grid">
           <!-- Left Column: Switch Inventory -->
           <div class="col-main">
+            <!-- Saved Network Snapshots Library -->
+            <div class="card compact-card" id="savedNetworksCard">
+              <div class="card-head" style="margin-bottom:10px">
+                <div>
+                  <h2 class="card-title">Saved Networks <span class="tab-pill" id="savedNetCount">0</span></h2>
+                  <p class="card-sub">Open a previously scanned site instantly offline &mdash; skip re-scanning the same site.</p>
+                </div>
+                <div class="head-actions">
+                  <button class="btn btn-xs btn-outline" id="btnImportNetworkFile">Import Snapshot...</button>
+                </div>
+              </div>
+              <div class="saved-net-list" id="savedNetList"></div>
+            </div>
+
             <!-- Shared Credentials & Profiles Bar -->
             <div class="card compact-card">
               <div class="card-head">
@@ -307,6 +328,15 @@
           <div class="demo-banner hidden" id="demoBanner">
             <span><strong>DEMO PREVIEW MODE</strong> &mdash; Showing 3 simulated Advice managed switches (ADV-SWM24P4X, ADV-SWM24G4C, ADV-SWM8P2F). You can click any port and export a real Excel workbook!</span>
             <button class="btn btn-xs btn-ink" id="btnDemoToSetup">Scan Real Switches &rarr;</button>
+          </div>
+
+          <!-- Saved Network Banner (if loaded from saved snapshot) -->
+          <div class="snapshot-banner hidden" id="snapshotBanner">
+            <span id="snapshotBannerText"><strong>SAVED NETWORK</strong></span>
+            <div style="display:flex;gap:6px">
+              <button class="btn btn-xs btn-outline" id="btnSnapExportFile">Export .apm.json</button>
+              <button class="btn btn-xs btn-primary" id="btnSnapRescan">Re-Scan Live</button>
+            </div>
           </div>
 
           <!-- KPI Ribbon -->
@@ -620,6 +650,34 @@
       <div class="modal-foot">
         <button class="btn btn-outline" id="btnCancelBulk">Cancel</button>
         <button class="btn btn-primary" id="btnDoBulk">Add Switches</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Save Network Snapshot Modal -->
+  <div class="modal-backdrop hidden" id="saveNetModal">
+    <div class="modal" style="max-width:470px">
+      <div class="modal-head">
+        <h3>Save Scanned Network</h3>
+        <button class="btn-icon" id="btnCloseSaveNet">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="card-sub">Saves all switches, ports, matched IPs, PoE readings, device models, and topology so you can reopen or export this site anytime without re-scanning.</p>
+        <div class="field">
+          <label>Site / Network Name *</label>
+          <input id="snName" class="input" type="text" placeholder="e.g. Main Site - Towers A-K" />
+        </div>
+        <div class="field">
+          <label>Notes (optional)</label>
+          <input id="snNotes" class="input" type="text" placeholder="e.g. Pre-handoff audit, Dec 2026" />
+        </div>
+      </div>
+      <div class="modal-foot" style="justify-content:space-between">
+        <button class="btn btn-outline" id="btnSaveNetToFile">Save Portable File (.apm.json)...</button>
+        <div style="display:flex;gap:8px">
+          <button class="btn btn-outline" id="btnCancelSaveNet">Cancel</button>
+          <button class="btn btn-primary" id="btnConfirmSaveNet">Save to Library</button>
+        </div>
       </div>
     </div>
   </div>

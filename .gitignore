@@ -2,6 +2,7 @@
 AdvicePortMap.exe
 *.xlsx
 advice-portmap-profiles.json
+saved-networks/
 live_test_summary.json
 
 # OS / Editor

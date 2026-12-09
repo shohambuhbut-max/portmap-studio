@@ -235,8 +235,29 @@ type ExportOptions struct {
 
 // SavedProfile lets users save & reload switch inventories.
 type SavedProfile struct {
-	Name      string          `json:"name"`
-	UpdatedAt time.Time       `json:"updatedAt"`
-	Switches  []SwitchTarget  `json:"switches"`
-	Options   ScanOptions     `json:"options"`
+	Name      string         `json:"name"`
+	UpdatedAt time.Time      `json:"updatedAt"`
+	Switches  []SwitchTarget `json:"switches"`
+	Options   ScanOptions    `json:"options"`
+}
+
+// SavedNetworkMeta is the lightweight list entry for a saved network scan snapshot.
+type SavedNetworkMeta struct {
+	ID            string    `json:"id"`
+	Name          string    `json:"name"`
+	Notes         string    `json:"notes,omitempty"`
+	SavedAt       time.Time `json:"savedAt"`
+	ScannedAt     time.Time `json:"scannedAt"`
+	SwitchCount   int       `json:"switchCount"`
+	AccessDevices int       `json:"accessDevices"`
+	TotalPoEWatts float64   `json:"totalPoeWatts"`
+}
+
+// SavedNetwork stores a complete scanned network snapshot along with its switch targets and options
+// so it can be reopened offline for viewing/exporting OR re-scanned later in one click.
+type SavedNetwork struct {
+	SavedNetworkMeta
+	Switches []SwitchTarget `json:"switches,omitempty"`
+	Options  *ScanOptions   `json:"options,omitempty"`
+	Summary  *ScanSummary   `json:"summary"`
 }
