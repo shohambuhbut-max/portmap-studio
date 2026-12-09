@@ -663,10 +663,12 @@ func assemblePorts(raw *RawSwitchData, arpStore *discovery.ARPStore, fpStore *fi
 func applyFingerprintToDevice(d *models.ConnectedDevice, lldp *models.LLDPNeighbor, fpStore *fingerprint.Store) {
 	if fpStore != nil {
 		if id, ok := fpStore.Lookup(d.PrimaryIP, d.MAC); ok {
-			if id.Manufacturer != "" && (d.Vendor == "" || d.Vendor == "Unknown" || strings.Contains(d.Vendor, "Private")) {
+			if id.Manufacturer != "" && (d.Vendor == "" || d.Vendor == "Unknown" ||
+				strings.Contains(d.Vendor, "Private") ||
+				strings.Contains(d.Vendor, "Xilinx") ||
+				strings.Contains(d.Vendor, "Realtek") ||
+				strings.Contains(d.Vendor, "ADAM")) {
 				d.Vendor = id.Manufacturer
-			} else if id.Manufacturer == "Advantech" && strings.Contains(d.Vendor, "ADAM") {
-				d.Vendor = "Advantech"
 			}
 			if id.Model != "" && (d.Model == "" || d.Model == "ADAM-6000") {
 				d.Model = id.Model

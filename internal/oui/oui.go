@@ -30,6 +30,12 @@ func Lookup(mac string) VendorInfo {
 	if len(norm) < 8 {
 		return VendorInfo{Vendor: "Unknown", Hint: ""}
 	}
+	// Check 36-bit IEEE MA-S prefixes first (e.g. "8C:1F:64:66:3" = CRISP Radar)
+	if len(norm) >= 13 {
+		if info, ok := maSDB[norm[0:13]]; ok {
+			return info
+		}
+	}
 	prefix := norm[0:8]
 	if info, ok := db[prefix]; ok {
 		return info
@@ -40,6 +46,11 @@ func Lookup(mac string) VendorInfo {
 		return VendorInfo{Vendor: "Private / Randomized MAC", Hint: "Mobile / Virtual"}
 	}
 	return VendorInfo{Vendor: "Unknown", Hint: ""}
+}
+
+// 36-bit IEEE MA-S sub-allocated blocks (checked before 24-bit OUI).
+var maSDB = map[string]VendorInfo{
+	"8C:1F:64:66:3": {"CRISP", "Radar"},
 }
 
 // Curated offline OUI table covering common enterprise, security camera, VoIP, AP, switch, PC & IoT vendors.

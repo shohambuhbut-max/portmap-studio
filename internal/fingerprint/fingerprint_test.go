@@ -31,4 +31,10 @@ func TestParseHTTPFingerprint(t *testing.T) {
 	if !ok || id2.Manufacturer != "Fanvil" || id2.DeviceType != "SIP Intercom / VoIP" {
 		t.Fatalf("unexpected Fanvil fingerprint: %+v", id2)
 	}
+
+	crispBody := `<html><script>$(function(){ $.get("/cgi-bin/config.cgi", function(){ document.location = "admin_time.html"; }); });</script></html>`
+	id3, ok := ParseHTTPFingerprint("192.168.66.79", "", "", crispBody)
+	if !ok || id3.Manufacturer != "CRISP" || id3.DeviceType != "Radar" || id3.Model != "CRISP Radar" {
+		t.Fatalf("unexpected CRISP Radar fingerprint: %+v", id3)
+	}
 }

@@ -578,8 +578,9 @@ func ParseHTTPFingerprint(ip, serverHdr, authHdr, body string) (DeviceIdentity, 
 		return DeviceIdentity{IP: ip, Manufacturer: "Dahua", DeviceType: "IP Camera", Source: "http"}, true
 	case strings.Contains(bodyL, "uniview") || strings.Contains(bodyL, "ezstation"):
 		return DeviceIdentity{IP: ip, Manufacturer: "Uniview", DeviceType: "IP Camera", Source: "http"}, true
-	case strings.Contains(bodyL, "admin_time.html") && strings.Contains(bodyL, "/cgi-bin/config.cgi"):
-		return DeviceIdentity{IP: ip, DeviceType: "Embedded Security Unit", Source: "http"}, true
+	case (strings.Contains(bodyL, "admin_time.html") && strings.Contains(bodyL, "/cgi-bin/config.cgi")) ||
+		strings.Contains(bodyL, "radar_version") || strings.Contains(bodyL, "rf_frequency.html"):
+		return DeviceIdentity{IP: ip, Manufacturer: "CRISP", Model: "CRISP Radar", DeviceType: "Radar", Source: "http"}, true
 	}
 
 	// Generic meaningful title / realm fallback
