@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"adviceportmap/internal/discovery"
+	"adviceportmap/internal/fingerprint"
 	"adviceportmap/internal/models"
 	"adviceportmap/internal/oui"
 )
@@ -54,9 +55,24 @@ func RunScan(ctx context.Context, req models.ScanRequest, sink ProgressSink) *mo
 	timeout := time.Duration(opts.TimeoutSeconds) * time.Second
 
 	arpStore := discovery.NewARPStore()
+	fpStore := fingerprint.NewStore()
 
-	// Phase 1: Local ARP + Active SendARP + Optional Router ARP
+	// Phase 1: Local ARP + Active SendARP + Optional Multicast ONVIF/SADP + Optional Router ARP
 	emitProgress(sink, 5, "Collecting IP-to-MAC tables")
+
+	var multicastWG sync.WaitGroup
+	if opts.FingerprintDevices {
+		multicastWG.Add(1)
+		go func() {
+			defer multicastWG.Done()
+			emitLog(sink, "info", "Running ONVIF WS-Discovery & SADP multicast model detection...")
+			cnt, mARP := fingerprint.DiscoverMulticast(ctx, fpStore)
+			arpStore.AddBatch(mARP)
+			if cnt > 0 {
+				emitLog(sink, "ok", fmt.Sprintf("ONVIF/SADP discovered %d device model(s) (%d IP-MAC pairs added)", cnt, len(mARP)))
+			}
+		}()
+	}
 
 	if opts.UseLocalARP {
 		if entries, err := discovery.ReadLocalARPTable(ctx); err == nil {
@@ -111,6 +127,7 @@ func RunScan(ctx context.Context, req models.ScanRequest, sink ProgressSink) *mo
 			emitLog(sink, "ok", fmt.Sprintf("Router %s (%s) returned %d ARP entries", opts.RouterARP.Host, rProto, len(rEntries)))
 		}
 	}
+	multicastWG.Wait()
 
 	// Phase 2: Poll all configured Advice switches (parallel pool of 10)
 	nSw := len(req.Switches)
@@ -250,7 +267,7 @@ func RunScan(ctx context.Context, req models.ScanRequest, sink ProgressSink) *mo
 			res.Name = raw.SysName
 		}
 
-		res.Ports = assemblePorts(raw, arpStore, opts.UplinkThreshold, knownSwitchHosts, knownSwitchMACs)
+		res.Ports = assemblePorts(raw, arpStore, fpStore, opts.UplinkThreshold, knownSwitchHosts, knownSwitchMACs)
 
 		for _, p := range res.Ports {
 			res.TotalPorts++
@@ -289,6 +306,44 @@ func RunScan(ctx context.Context, req models.ScanRequest, sink ProgressSink) *mo
 		summary.AccessDevices += res.AccessMACs
 		summary.AccessMatched += res.AccessMatched
 		summary.Switches = append(summary.Switches, res)
+	}
+
+	// Phase 4b: Per-host HTTP/SNMP model fingerprinting for access-port devices that didn't answer ONVIF/SADP
+	if opts.FingerprintDevices {
+		var probeIPs []string
+		seenProbe := make(map[string]bool)
+		for _, sw := range summary.Switches {
+			if !sw.Success {
+				continue
+			}
+			for _, p := range sw.Ports {
+				if p.IsUplink {
+					continue
+				}
+				for _, d := range p.Devices {
+					if d.PrimaryIP != "" && d.Model == "" && !seenProbe[d.PrimaryIP] {
+						seenProbe[d.PrimaryIP] = true
+						probeIPs = append(probeIPs, d.PrimaryIP)
+					}
+				}
+			}
+		}
+		if len(probeIPs) > 0 {
+			emitProgress(sink, 95, fmt.Sprintf("Fingerprinting %d access device(s) via HTTP/SNMP", len(probeIPs)))
+			probed := fingerprint.ProbeHosts(ctx, probeIPs, fpStore)
+			if probed > 0 {
+				emitLog(sink, "ok", fmt.Sprintf("Auto-detected %d additional device model/type(s) via HTTP/SNMP", probed))
+				// Apply newly probed identities back to access-port devices
+				for si := range summary.Switches {
+					for pi := range summary.Switches[si].Ports {
+						p := &summary.Switches[si].Ports[pi]
+						for di := range p.Devices {
+							applyFingerprintToDevice(&p.Devices[di], p.LLDP, fpStore)
+						}
+					}
+				}
+			}
+		}
 	}
 
 	summary.UniqueMACs = len(uniqueMACs)
@@ -406,7 +461,7 @@ func collectRouterARP(ctx context.Context, cfg models.RouterARPConfig, timeout t
 	}
 }
 
-func assemblePorts(raw *RawSwitchData, arpStore *discovery.ARPStore, uplinkThreshold int, knownSwitchHosts, knownSwitchMACs map[string]string) []models.PortInfo {
+func assemblePorts(raw *RawSwitchData, arpStore *discovery.ARPStore, fpStore *fingerprint.Store, uplinkThreshold int, knownSwitchHosts, knownSwitchMACs map[string]string) []models.PortInfo {
 	byKey := make(map[string]int)
 	byNum := make(map[int]int)
 	ports := make([]models.PortInfo, 0, len(raw.Ports))
@@ -532,7 +587,7 @@ func assemblePorts(raw *RawSwitchData, arpStore *discovery.ARPStore, uplinkThres
 			}
 		}
 
-		ports[pIdx].Devices = append(ports[pIdx].Devices, models.ConnectedDevice{
+		dev := models.ConnectedDevice{
 			MAC:        m.MAC,
 			Vendor:     vInfo.Vendor,
 			IPs:        ips,
@@ -542,7 +597,9 @@ func assemblePorts(raw *RawSwitchData, arpStore *discovery.ARPStore, uplinkThres
 			LearnType:  defaultStr(m.LearnType, "Dynamic"),
 			MatchSrc:   matchSrc,
 			DeviceHint: vInfo.Hint,
-		})
+		}
+		applyFingerprintToDevice(&dev, ports[pIdx].LLDP, fpStore)
+		ports[pIdx].Devices = append(ports[pIdx].Devices, dev)
 	}
 
 	// Sort ports naturally by PortNumber then Name, and classify uplinks
@@ -601,6 +658,57 @@ func assemblePorts(raw *RawSwitchData, arpStore *discovery.ARPStore, uplinkThres
 	})
 
 	return ports
+}
+
+func applyFingerprintToDevice(d *models.ConnectedDevice, lldp *models.LLDPNeighbor, fpStore *fingerprint.Store) {
+	if fpStore != nil {
+		if id, ok := fpStore.Lookup(d.PrimaryIP, d.MAC); ok {
+			if id.Manufacturer != "" && (d.Vendor == "" || d.Vendor == "Unknown" || strings.Contains(d.Vendor, "Private")) {
+				d.Vendor = id.Manufacturer
+			} else if id.Manufacturer == "Advantech" && strings.Contains(d.Vendor, "ADAM") {
+				d.Vendor = "Advantech"
+			}
+			if id.Model != "" && (d.Model == "" || d.Model == "ADAM-6000") {
+				d.Model = id.Model
+			}
+			if id.DeviceType != "" {
+				d.DeviceHint = id.DeviceType
+			}
+			if d.Hostname == "" && id.FriendlyName != "" && !strings.EqualFold(id.FriendlyName, id.Model) && !strings.Contains(strings.ToLower(id.FriendlyName), "hikvision ") {
+				d.Hostname = id.FriendlyName
+			}
+			if id.Source != "" {
+				d.FingerprintSrc = id.Source
+			}
+		}
+	}
+	// Enrich from LLDP SystemDesc (e.g. "AXIS C1310-E Mk II Network Horn Speaker, ...")
+	if lldp != nil && lldp.SystemDesc != "" {
+		chassisMAC := oui.NormalizeMAC(lldp.ChassisID)
+		if chassisMAC == "" || chassisMAC == d.MAC {
+			desc := strings.TrimSpace(strings.Split(lldp.SystemDesc, ",")[0])
+			dl := strings.ToLower(desc)
+			if strings.HasPrefix(dl, "axis ") {
+				d.Vendor = "Axis"
+				if d.Model == "" {
+					d.Model = desc
+				}
+				if strings.Contains(dl, "speaker") || strings.Contains(dl, "horn") {
+					d.DeviceHint = "Network Horn Speaker"
+				} else if strings.Contains(dl, "intercom") {
+					d.DeviceHint = "Intercom"
+				}
+				if d.FingerprintSrc == "" {
+					d.FingerprintSrc = "lldp"
+				}
+			} else if d.Model == "" && len(desc) <= 48 {
+				d.Model = desc
+				if d.FingerprintSrc == "" {
+					d.FingerprintSrc = "lldp"
+				}
+			}
+		}
+	}
 }
 
 func maxInt(a, b int) int {

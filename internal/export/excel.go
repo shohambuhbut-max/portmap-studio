@@ -544,22 +544,25 @@ func resolveUplinkSummary(p models.PortInfo) (ip, device, mfg, model, mac string
 
 func deriveDeviceColumns(p models.PortInfo, d models.ConnectedDevice) (device, mfg, model string) {
 	mfg = cleanVendorName(d.Vendor)
-	if strings.Contains(d.Vendor, "ADAM") {
+	model = strings.TrimSpace(d.Model)
+
+	if strings.Contains(d.Vendor, "ADAM") || strings.HasPrefix(strings.ToUpper(model), "ADAM-") {
 		mfg = "Advantech"
-		device = "ADAM"
-		model = "ADAM-6000"
+		if model == "" {
+			model = "ADAM-6000"
+		}
 	}
 
 	if device == "" {
 		switch {
 		case p.Description != "" && !isGenericPortAlias(p.Description):
 			device = p.Description
+		case d.DeviceHint != "":
+			device = d.DeviceHint
 		case d.Hostname != "":
 			device = d.Hostname
 		case p.LLDP != nil && p.LLDP.SystemName != "":
 			device = p.LLDP.SystemName
-		case d.DeviceHint != "":
-			device = d.DeviceHint
 		default:
 			device = "Device"
 		}

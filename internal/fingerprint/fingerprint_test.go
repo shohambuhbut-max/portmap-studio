@@ -1,0 +1,34 @@
+package fingerprint
+
+import "testing"
+
+func TestParseONVIFProbeMatch(t *testing.T) {
+	xml := `<d:ProbeMatch><d:Scopes>onvif://www.onvif.org/type/video_encoder onvif://www.onvif.org/type/ptz onvif://www.onvif.org/MAC/98:f1:12:b8:bb:db onvif://www.onvif.org/hardware/DS-2DF8242I5X-AELW onvif://www.onvif.org/name/HIKVISION%20DS-2DF8242I5X-AELW</d:Scopes></d:ProbeMatch>`
+	id, ok := ParseONVIFProbeMatch("192.168.66.108", xml)
+	if !ok {
+		t.Fatalf("expected ONVIF parse match")
+	}
+	if id.Manufacturer != "Hikvision" || id.Model != "DS-2DF8242I5X-AELW" || id.DeviceType != "Cam-PTZ" || id.MAC != "98:F1:12:B8:BB:DB" {
+		t.Fatalf("unexpected ONVIF identity: %+v", id)
+	}
+
+	bulletXML := `<d:ProbeMatch><d:Scopes>onvif://www.onvif.org/type/video_encoder onvif://www.onvif.org/type/ptz onvif://www.onvif.org/MAC/84:94:59:f5:dc:16 onvif://www.onvif.org/hardware/DS-2CD2643G2-IZS onvif://www.onvif.org/name/HIKVISION%20DS-2CD2643G2-IZS</d:Scopes></d:ProbeMatch>`
+	id2, ok := ParseONVIFProbeMatch("192.168.65.5", bulletXML)
+	if !ok || id2.Model != "DS-2CD2643G2-IZS" || id2.DeviceType != "IP Camera" {
+		t.Fatalf("unexpected bullet camera identity: %+v", id2)
+	}
+}
+
+func TestParseHTTPFingerprint(t *testing.T) {
+	adamBody := `<HTML><HEAD><TITLE>ADAM-6000 Ethernet-Enabled DA&C Modules</TITLE></HEAD><BODY><APPLET CODE="Adam6060.class" ARCHIVE="Adam6060.jar" NAME="Adam6060(6) Relay Module"></APPLET></BODY></HTML>`
+	id, ok := ParseHTTPFingerprint("192.168.66.39", "ADAM-6000/8.1.0019", "", adamBody)
+	if !ok || id.Manufacturer != "Advantech" || id.Model != "ADAM-6060" || id.DeviceType != "ADAM Relay Module" {
+		t.Fatalf("unexpected ADAM fingerprint: %+v", id)
+	}
+
+	fanvilBody := `<html><script src="xmlUtil.js"></script><span id="XSTR_WZD_LBL_USR">User</span></html>`
+	id2, ok := ParseHTTPFingerprint("192.168.66.6", "Rapid Logic/1.1", "", fanvilBody)
+	if !ok || id2.Manufacturer != "Fanvil" || id2.DeviceType != "SIP Intercom / VoIP" {
+		t.Fatalf("unexpected Fanvil fingerprint: %+v", id2)
+	}
+}

@@ -19,16 +19,40 @@ func BuildDemoSummary() *models.ScanSummary {
 		if ip != "" {
 			ips = []string{ip}
 		}
+		model := ""
+		fpSrc := ""
+		switch info.Vendor {
+		case "Hikvision":
+			model = "DS-2DE7232IW-AE"
+			fpSrc = "onvif"
+		case "Dahua Technology":
+			model = "IPC-HFW5442E-ZE"
+			fpSrc = "onvif"
+		case "Axis Communications":
+			model = "AXIS C1310-E Mk II"
+			fpSrc = "lldp"
+		case "Ubiquiti Networks":
+			model = "U6-Pro"
+			fpSrc = "lldp"
+		case "Yealink":
+			model = "SIP-T46U"
+			fpSrc = "http"
+		case "Advantech (ADAM)":
+			model = "ADAM-6060"
+			fpSrc = "http"
+		}
 		return models.ConnectedDevice{
-			MAC:        mac,
-			Vendor:     info.Vendor,
-			IPs:        ips,
-			PrimaryIP:  ip,
-			Hostname:   host,
-			VLAN:       vlan,
-			LearnType:  "Dynamic",
-			MatchSrc:   src,
-			DeviceHint: info.Hint,
+			MAC:            mac,
+			Vendor:         info.Vendor,
+			Model:          model,
+			IPs:            ips,
+			PrimaryIP:      ip,
+			Hostname:       host,
+			VLAN:           vlan,
+			LearnType:      "Dynamic",
+			MatchSrc:       src,
+			DeviceHint:     info.Hint,
+			FingerprintSrc: fpSrc,
 		}
 	}
 

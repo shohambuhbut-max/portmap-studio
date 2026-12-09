@@ -266,6 +266,7 @@
       $("optLocalArp").checked = !!prof.options.useLocalArp;
       $("optActiveSweep").checked = !!prof.options.activeArpSweep;
       $("optResolveDns").checked = !!prof.options.resolveDns;
+      $("optFingerprint").checked = prof.options.fingerprintDevices !== false;
       if (prof.options.uplinkThreshold) $("optUplinkThresh").value = prof.options.uplinkThreshold;
       if (prof.options.timeoutSeconds) $("optTimeout").value = prof.options.timeoutSeconds;
       if (prof.options.routerArp) {
@@ -574,6 +575,7 @@
       useLocalArp: $("optLocalArp").checked,
       activeArpSweep: $("optActiveSweep").checked,
       resolveDns: $("optResolveDns").checked,
+      fingerprintDevices: $("optFingerprint").checked,
       uplinkThreshold: Math.max(2, Number($("optUplinkThresh").value) || 4),
       timeoutSeconds: Math.max(3, Number($("optTimeout").value) || 10),
       routerArp: {
@@ -873,9 +875,10 @@
       devHtml = `<div class="tt-ip">UPLINK &bull; ${p.devices.length} MAC(s)</div><div class="tt-sub">${esc(p.uplinkNote || "")}</div>`;
     } else if (firstDev) {
       const more = p.devices.length > 1 ? ` (+${p.devices.length - 1} more)` : "";
+      const mdl = firstDev.model ? ` • ${firstDev.model}` : "";
       devHtml = `
         <div class="tt-ip">${esc(firstDev.primaryIp || "Unmatched IP")} ${esc(more)}</div>
-        <div class="tt-sub">${esc(firstDev.hostname || firstDev.vendor)} &bull; ${esc(firstDev.mac)}</div>`;
+        <div class="tt-sub">${esc(firstDev.hostname || firstDev.vendor)}${esc(mdl)} &bull; ${esc(firstDev.mac)}</div>`;
     }
     const poe = p.poeWatts > 0 ? ` • PoE ${p.poeWatts.toFixed(1)}W` : (p.poeActive ? " • PoE On" : "");
     tt.innerHTML = `
@@ -927,10 +930,11 @@
     }
     if (p.devices && p.devices.length) {
       p.devices.forEach((d) => {
+        const mdl = d.model ? ` • <b>${esc(d.model)}</b>` : "";
         chips += `
           <div class="insp-chip">
             <strong>${esc(d.primaryIp || "Unmatched IP")} &nbsp; ${esc(d.mac)}</strong>
-            <span>${esc(d.hostname || "No DNS")} • ${esc(d.vendor)}${d.deviceHint ? " (" + esc(d.deviceHint) + ")" : ""} • VLAN ${esc(d.vlan || p.vlan)}</span>
+            <span>${esc(d.hostname || d.deviceHint || "Device")} • ${esc(d.vendor)}${mdl} • VLAN ${esc(d.vlan || p.vlan)}</span>
           </div>`;
       });
     } else {
@@ -1010,7 +1014,7 @@
           for (const d of p.devices) {
             if (state.tableFilter === "unmatched" && d.primaryIp) continue;
             const ips = (d.ips && d.ips.length) ? d.ips.join(", ") : "";
-            const hay = `${sw.name} ${sw.host} ${p.name} ${p.portNumber} ${p.description} ${d.vlan || p.vlan} ${ips} ${d.mac} ${d.hostname} ${d.vendor} ${d.deviceHint} ${lldpText}`.toLowerCase();
+            const hay = `${sw.name} ${sw.host} ${p.name} ${p.portNumber} ${p.description} ${d.vlan || p.vlan} ${ips} ${d.mac} ${d.hostname} ${d.vendor} ${d.model || ""} ${d.deviceHint} ${lldpText}`.toLowerCase();
             if (q && !hay.includes(q)) continue;
             swRows.push(renderRowHTML(sw, p, d, false, lldpText));
             deviceRows++;
@@ -1106,11 +1110,13 @@
 
     const isGenericAlias = (s) => /^(?:gi|ge|fa|fe|te|10g|eth|port|sfp)\s?\d+(?:\/\d+){0,2}$/i.test((s || "").trim());
     const customDesc = (p.description && !isGenericAlias(p.description)) ? p.description : "";
-    const isAdam = d.vendor && d.vendor.includes("ADAM");
-    const devName = isAdam ? "ADAM" : (customDesc || d.hostname || (p.lldp && p.lldp.systemName) || d.deviceHint || "Device");
+    const devName = customDesc || d.deviceHint || d.hostname || (p.lldp && p.lldp.systemName) || "Device";
     const macCell = `<span class="mono copyable" data-copy="${esc(d.mac)}" title="Click to copy MAC">${esc(d.mac)}</span>`;
     const mfgCell = cleanVendorUI(d.vendor);
-    const modelCell = isAdam ? "ADAM-6000" : ((p.lldp && p.lldp.systemDesc) ? esc(p.lldp.systemDesc.split(",")[0].slice(0, 44)) : (d.deviceHint ? `<span class="badge badge-hint">${esc(d.deviceHint)}</span>` : "—"));
+    const detectedModel = d.model || ((p.lldp && p.lldp.systemDesc) ? p.lldp.systemDesc.split(",")[0].slice(0, 44) : "");
+    const modelCell = detectedModel
+      ? `<strong class="mono">${esc(detectedModel)}</strong>${d.fingerprintSource ? `<span class="cell-sub">${esc(d.fingerprintSource)}</span>` : ""}`
+      : (d.deviceHint ? `<span class="badge badge-hint">${esc(d.deviceHint)}</span>` : "—");
     const notes = [d.vlan && d.vlan !== "1" ? `VLAN ${d.vlan}` : "", lldpText ? `LLDP: ${lldpText}` : "", customDesc && customDesc !== devName ? customDesc : ""].filter(Boolean).join(" • ");
 
     return `

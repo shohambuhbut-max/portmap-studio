@@ -65,10 +65,11 @@ type RouterARPConfig struct {
 // ScanOptions controls hybrid IP resolution and switch polling behavior.
 type ScanOptions struct {
 	Subnets           []string        `json:"subnets"`           // CIDR subnets to actively ARP-sweep (e.g. 192.168.1.0/24)
-	UseLocalARP       bool            `json:"useLocalArp"`       // Read local Windows ARP table
-	ActiveARPSweep    bool            `json:"activeArpSweep"`    // Run parallel SendARP on selected subnets
-	ResolveDNS        bool            `json:"resolveDns"`        // Reverse DNS lookup for matched IPs
-	UplinkThreshold   int             `json:"uplinkThreshold"`   // Ports with >= N MACs flagged as uplink (default 4)
+	UseLocalARP        bool            `json:"useLocalArp"`        // Read local Windows ARP table
+	ActiveARPSweep     bool            `json:"activeArpSweep"`     // Run parallel SendARP on selected subnets
+	ResolveDNS         bool            `json:"resolveDns"`         // Reverse DNS lookup for matched IPs
+	FingerprintDevices bool            `json:"fingerprintDevices"` // Auto-detect exact device models via ONVIF/SADP/HTTP
+	UplinkThreshold    int             `json:"uplinkThreshold"`    // Ports with >= N MACs flagged as uplink (default 4)
 	TimeoutSeconds    int             `json:"timeoutSeconds"`    // Per-switch connection timeout (default 10)
 	RouterARP         RouterARPConfig `json:"routerArp"`         // Optional router/L3 ARP source
 }
@@ -101,15 +102,17 @@ type LLDPNeighbor struct {
 
 // ConnectedDevice represents a single MAC (and matched IP/host) learned on a switch port.
 type ConnectedDevice struct {
-	MAC        string   `json:"mac"`
-	Vendor     string   `json:"vendor"`
-	IPs        []string `json:"ips"`
-	PrimaryIP  string   `json:"primaryIp"`
-	Hostname   string   `json:"hostname"`
-	VLAN       string   `json:"vlan"`
-	LearnType  string   `json:"learnType"`  // Dynamic, Static, Self
-	MatchSrc   string   `json:"matchSource"` // Where the IP match came from
-	DeviceHint string   `json:"deviceHint"` // Camera, Phone, AP, Switch, Workstation, etc.
+	MAC            string   `json:"mac"`
+	Vendor         string   `json:"vendor"`
+	Model          string   `json:"model,omitempty"`
+	IPs            []string `json:"ips"`
+	PrimaryIP      string   `json:"primaryIp"`
+	Hostname       string   `json:"hostname"`
+	VLAN           string   `json:"vlan"`
+	LearnType      string   `json:"learnType"`             // Dynamic, Static, Self
+	MatchSrc       string   `json:"matchSource"`           // Where the IP match came from
+	DeviceHint     string   `json:"deviceHint"`            // Cam-PTZ, IP Camera, ADAM Relay Module, etc.
+	FingerprintSrc string   `json:"fingerprintSource,omitempty"` // onvif, sadp, http, lldp, snmp
 }
 
 // PortInfo represents one physical port on a switch and everything connected to it.
