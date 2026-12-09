@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"embed"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -19,6 +20,7 @@ import (
 	"adviceportmap/internal/discovery"
 	"adviceportmap/internal/export"
 	"adviceportmap/internal/models"
+	"adviceportmap/internal/topology"
 )
 
 //go:embed ui/*
@@ -70,6 +72,8 @@ func (s *AppServer) Start() (string, *http.Server, error) {
 	mux.HandleFunc("/api/scan/events", s.handleScanEvents)
 	mux.HandleFunc("/api/demo", s.handleDemo)
 	mux.HandleFunc("/api/results", s.handleResults)
+	mux.HandleFunc("/api/topology", s.handleTopology)
+	mux.HandleFunc("/api/topology/save", s.handleTopologySave)
 	mux.HandleFunc("/api/export/save", s.handleExportSave)
 	mux.HandleFunc("/api/export/quicksave", s.handleExportQuickSave)
 	mux.HandleFunc("/api/export/download", s.handleExportDownload)
@@ -273,6 +277,81 @@ func (s *AppServer) handleResults(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"scanning": scanning,
 		"summary":  sum,
+	})
+}
+
+func (s *AppServer) handleTopology(w http.ResponseWriter, r *http.Request) {
+	s.mu.RLock()
+	sum := s.lastSummary
+	s.mu.RUnlock()
+	writeJSON(w, http.StatusOK, topology.Build(sum))
+}
+
+func (s *AppServer) handleTopologySave(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST required", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		Format string `json:"format"` // "svg" or "png"
+		Data   string `json:"data"`   // raw SVG text or base64 PNG (with or without data URL prefix)
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	ext := strings.ToLower(strings.TrimSpace(body.Format))
+	if ext != "png" {
+		ext = "svg"
+	}
+
+	var payload []byte
+	if ext == "png" {
+		raw := body.Data
+		if idx := strings.Index(raw, ","); idx != -1 {
+			raw = raw[idx+1:]
+		}
+		var err error
+		payload, err = base64.StdEncoding.DecodeString(raw)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid PNG payload: " + err.Error()})
+			return
+		}
+	} else {
+		payload = []byte(body.Data)
+	}
+
+	s.mu.RLock()
+	ownerHwnd := s.ownerHwnd
+	s.mu.RUnlock()
+
+	defName := fmt.Sprintf("Advice_Topology_%s.%s", time.Now().Format("2006-01-02_1504"), ext)
+	filter := "SVG Vector Graphic (*.svg)\x00*.svg\x00All Files (*.*)\x00*.*\x00\x00"
+	title := "Export Network Topology (SVG)"
+	if ext == "png" {
+		filter = "PNG Image (*.png)\x00*.png\x00All Files (*.*)\x00*.*\x00\x00"
+		title = "Export Network Topology (PNG)"
+	}
+
+	savePath, cancelled, dlgErr := ShowSaveFileDialog(ownerHwnd, title, defName, filter, ext)
+	if cancelled {
+		writeJSON(w, http.StatusOK, map[string]any{"cancelled": true})
+		return
+	}
+	if dlgErr != nil {
+		savePath = defaultExportPath(defName)
+	}
+	if !strings.HasSuffix(strings.ToLower(savePath), "."+ext) {
+		savePath += "." + ext
+	}
+	if err := os.WriteFile(savePath, payload, 0644); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"saved": true,
+		"path":  savePath,
+		"bytes": len(payload),
 	})
 }
 

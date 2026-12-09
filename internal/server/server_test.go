@@ -83,4 +83,25 @@ func TestServerEndToEnd(t *testing.T) {
 	if len(wb.GetSheetList()) != 6 {
 		t.Fatalf("expected 6 sheets in downloaded workbook, got %v", wb.GetSheetList())
 	}
+
+	// 5. Verify /api/topology returns switch, core, and device nodes + uplink links
+	resp, err = http.Get(url + "/api/topology")
+	if err != nil {
+		t.Fatalf("GET /api/topology failed: %v", err)
+	}
+	var topo struct {
+		Stats struct {
+			SwitchNodes   int `json:"switchNodes"`
+			ExternalNodes int `json:"externalNodes"`
+			SwitchLinks   int `json:"switchLinks"`
+			DeviceNodes   int `json:"deviceNodes"`
+		} `json:"stats"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&topo); err != nil {
+		t.Fatalf("decode topology: %v", err)
+	}
+	resp.Body.Close()
+	if topo.Stats.SwitchNodes != 3 || topo.Stats.ExternalNodes != 1 || topo.Stats.SwitchLinks != 3 {
+		t.Fatalf("unexpected topology stats: %+v", topo.Stats)
+	}
 }

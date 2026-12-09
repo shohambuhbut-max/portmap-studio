@@ -1370,6 +1370,171 @@ html, body {
 }
 .toast-btn:hover { background: var(--accent); border-color: var(--accent); }
 
+/* ==================== VIEW 3: INTERACTIVE TOPOLOGY MAP ==================== */
+.topo-shell {
+  display: flex;
+  flex-direction: column;
+  height: calc(100vh - 98px);
+  min-height: 540px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+  box-shadow: var(--shadow-sm);
+}
+
+.topo-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 14px;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border);
+}
+
+.topo-zoom-group, .topo-export-group {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.topo-export-group { margin-left: auto; }
+.topo-zoom-pct {
+  font-size: 11px;
+  min-width: 38px;
+  text-align: center;
+  color: var(--ink-muted);
+}
+
+.topo-stage {
+  position: relative;
+  flex: 1;
+  display: flex;
+  overflow: hidden;
+}
+
+.topo-canvas-wrap {
+  position: relative;
+  flex: 1;
+  overflow: hidden;
+  background-color: #f8f7f2;
+  background-image:
+    linear-gradient(to right, rgba(20, 22, 26, 0.04) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(20, 22, 26, 0.04) 1px, transparent 1px),
+    linear-gradient(to right, rgba(20, 22, 26, 0.075) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(20, 22, 26, 0.075) 1px, transparent 1px);
+  background-size: 24px 24px, 24px 24px, 120px 120px, 120px 120px;
+  cursor: grab;
+  user-select: none;
+}
+.topo-canvas-wrap.panning { cursor: grabbing; }
+
+.topo-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.topo-legend {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  padding: 6px 11px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 11px;
+  color: var(--ink-muted);
+  box-shadow: var(--shadow-sm);
+  pointer-events: none;
+}
+.topo-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.topo-hint { color: var(--ink-soft); border-left: 1px solid var(--border); padding-left: 10px; }
+
+.tleg { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
+.tleg-core { background: var(--chassis); border: 1.5px solid var(--accent); }
+.tleg-sw { background: #fff; border: 1.5px solid var(--chassis); }
+.tleg-sfp { width: 14px; height: 3px; background: var(--cobalt); }
+.tleg-rj45 { width: 14px; height: 2px; background: #4b5563; }
+.tleg-poe { width: 14px; height: 2px; border-top: 2px dashed var(--amber); background: transparent; }
+
+.topo-inspector {
+  width: 330px;
+  min-width: 330px;
+  background: var(--bg-card);
+  border-left: 1px solid var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  z-index: 10;
+  box-shadow: -4px 0 16px rgba(20, 22, 26, 0.06);
+}
+
+.topo-insp-head {
+  padding: 13px 15px;
+  background: var(--chassis);
+  color: #fff;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  border-bottom: 3px solid var(--accent);
+}
+.topo-insp-title { font-weight: 800; font-size: 14px; }
+.topo-insp-sub { font-size: 11px; color: #9ca3af; margin-top: 2px; }
+.topo-insp-head .btn-icon { color: #d1d5db; }
+.topo-insp-head .btn-icon:hover { background: rgba(255,255,255,0.12); color: #fff; }
+
+.topo-insp-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 13px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ti-section-title {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--ink-muted);
+  margin-bottom: 6px;
+}
+
+.ti-kv-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.ti-kv {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 6px 8px;
+}
+.ti-kv span { display: block; font-size: 10px; color: var(--ink-muted); }
+.ti-kv strong { display: block; font-size: 12px; color: var(--ink); word-break: break-word; }
+
+.ti-list { display: flex; flex-direction: column; gap: 5px; }
+.ti-item {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 7px 9px;
+  font-size: 11.5px;
+}
+.ti-item.clickable { cursor: pointer; }
+.ti-item.clickable:hover { border-color: var(--accent); background: #fff; }
+.ti-item-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-weight: 700; }
+.ti-item-sub { font-size: 10.5px; color: var(--ink-muted); margin-top: 2px; }
+
+.ti-actions { display: flex; flex-direction: column; gap: 6px; }
+
 @media (max-width: 1020px) {
   .setup-grid { grid-template-columns: 1fr; }
   .defaults-row { grid-template-columns: 1fr 1fr; }

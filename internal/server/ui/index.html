@@ -35,6 +35,10 @@
           <span class="tab-step">02</span> Port Map &amp; Export
           <span class="tab-pill" id="badgeDeviceCount">0</span>
         </button>
+        <button class="mode-tab" id="tabTopology" data-view="topology" role="tab">
+          <span class="tab-step">03</span> Topology Map
+          <span class="tab-pill" id="badgeTopoCount">0</span>
+        </button>
       </nav>
 
       <div class="topbar-actions">
@@ -414,6 +418,81 @@
           </div>
         </div>
       </section>
+
+      <!-- ==================== VIEW 3: INTERACTIVE TOPOLOGY MAP ==================== -->
+      <section class="view" id="viewTopology">
+        <div class="empty-results" id="emptyTopology">
+          <div class="empty-chassis">
+            <div class="empty-ports">
+              <span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+            </div>
+            <h3>No Topology Data Yet</h3>
+            <p>Scan your Advice switches (or launch the 3-switch Demo Network) to automatically draw the LLDP switch-to-switch and tower topology graph.</p>
+            <div class="empty-actions">
+              <button class="btn btn-ink" id="btnTopoGoSetup">Configure Switches</button>
+              <button class="btn btn-primary" id="btnTopoDemo">Launch 3-Switch Demo</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="topo-shell hidden" id="topoContent">
+          <!-- Topology Toolbar -->
+          <div class="topo-toolbar">
+            <div class="search-wrap" style="max-width:290px">
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="7" cy="7" r="4.8"/><path d="M10.7 10.7L14 14" stroke-linecap="round"/></svg>
+              <input id="topoSearch" class="search-input" type="text" placeholder="Spotlight switch, tower, IP, camera, radar..." />
+            </div>
+
+            <label class="compact-toggle" title="Show connected cameras, radars, ADAMs and speakers around every switch">
+              <input type="checkbox" id="chkTopoDevices" />
+              <span>Show All End Devices</span>
+            </label>
+            <label class="compact-toggle" title="Show port numbers and link speeds on cables">
+              <input type="checkbox" id="chkTopoLabels" checked />
+              <span>Port Labels</span>
+            </label>
+
+            <div class="topo-zoom-group">
+              <button class="btn btn-xs btn-outline" id="btnTopoZoomOut" title="Zoom out">&minus;</button>
+              <span class="mono topo-zoom-pct" id="topoZoomPct">100%</span>
+              <button class="btn btn-xs btn-outline" id="btnTopoZoomIn" title="Zoom in">+</button>
+              <button class="btn btn-xs btn-outline" id="btnTopoFit" title="Fit entire topology in view">Fit</button>
+              <button class="btn btn-xs btn-outline" id="btnTopoReset" title="Reset auto-layout positions">Auto-Layout</button>
+            </div>
+
+            <div class="topo-export-group">
+              <button class="btn btn-xs btn-ink" id="btnTopoExportSvg">Export SVG</button>
+              <button class="btn btn-xs btn-export" id="btnTopoExportPng">Export PNG</button>
+            </div>
+          </div>
+
+          <!-- Canvas + Floating Inspector -->
+          <div class="topo-stage">
+            <div class="topo-canvas-wrap" id="topoCanvasWrap">
+              <svg id="topoSvg" class="topo-svg" xmlns="http://www.w3.org/2000/svg"></svg>
+              <div class="topo-legend">
+                <span><i class="tleg tleg-core"></i>Core / Upstream</span>
+                <span><i class="tleg tleg-sw"></i>Advice Switch</span>
+                <span><i class="tleg tleg-sfp"></i>SFP / Fiber Uplink</span>
+                <span><i class="tleg tleg-rj45"></i>Copper Uplink</span>
+                <span><i class="tleg tleg-poe"></i>PoE Device</span>
+                <span class="topo-hint">Drag nodes &bull; Scroll to zoom &bull; Drag canvas to pan</span>
+              </div>
+            </div>
+
+            <aside class="topo-inspector hidden" id="topoInspector">
+              <div class="topo-insp-head">
+                <div>
+                  <div class="topo-insp-title" id="tiTitle">switch-a.1</div>
+                  <div class="topo-insp-sub mono" id="tiSub">192.168.66.13</div>
+                </div>
+                <button class="btn-icon" id="btnCloseTopoInsp">&times;</button>
+              </div>
+              <div class="topo-insp-body" id="tiBody"></div>
+            </aside>
+          </div>
+        </div>
+      </section>
     </main>
   </div>
 
@@ -548,6 +627,7 @@
   <!-- Toast Notification Container -->
   <div class="toast-stack" id="toastStack"></div>
 
+  <script src="topology.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

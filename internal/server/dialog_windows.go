@@ -59,9 +59,20 @@ const (
 	ofnExplorer        = 0x00080000
 )
 
-// ShowSaveExcelDialog displays a modal native Windows "Save As" dialog on a locked STA thread.
-// Returns (path, cancelled, err). Only returns cancelled=true when CommDlgExtendedError() == 0.
+// ShowSaveExcelDialog displays a modal native Windows "Save As" dialog for .xlsx export.
 func ShowSaveExcelDialog(ownerHwnd uintptr, defaultName string) (string, bool, error) {
+	return ShowSaveFileDialog(
+		ownerHwnd,
+		"Export Advice Switch Port Map",
+		defaultName,
+		"Excel Workbook (*.xlsx)\x00*.xlsx\x00All Files (*.*)\x00*.*\x00\x00",
+		"xlsx",
+	)
+}
+
+// ShowSaveFileDialog displays a modal native Windows "Save As" dialog on a locked STA thread.
+// Returns (path, cancelled, err). Only returns cancelled=true when CommDlgExtendedError() == 0.
+func ShowSaveFileDialog(ownerHwnd uintptr, title, defaultName, filterStr, defExt string) (string, bool, error) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
@@ -79,10 +90,9 @@ func ShowSaveExcelDialog(ownerHwnd uintptr, defaultName string) (string, bool, e
 	defUTF16, _ := syscall.UTF16FromString(defaultName)
 	copy(fileBuf, defUTF16)
 
-	filterStr := "Excel Workbook (*.xlsx)\x00*.xlsx\x00All Files (*.*)\x00*.*\x00\x00"
 	filterUTF16 := utf16WithNulls(filterStr)
-	titleUTF16, _ := syscall.UTF16PtrFromString("Export Advice Switch Port Map")
-	defExtUTF16, _ := syscall.UTF16PtrFromString("xlsx")
+	titleUTF16, _ := syscall.UTF16PtrFromString(title)
+	defExtUTF16, _ := syscall.UTF16PtrFromString(defExt)
 
 	ofn := openFileName{
 		lStructSize: uint32(unsafe.Sizeof(openFileName{})),

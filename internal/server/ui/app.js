@@ -33,12 +33,33 @@
     // View tabs
     $("tabSetup").addEventListener("click", () => switchView("setup"));
     $("tabResults").addEventListener("click", () => switchView("results"));
+    $("tabTopology").addEventListener("click", () => switchView("topology"));
     $("btnEmptyGoSetup").addEventListener("click", () => switchView("setup"));
+    $("btnTopoGoSetup").addEventListener("click", () => switchView("setup"));
     $("btnDemoToSetup").addEventListener("click", () => switchView("setup"));
 
     // Demo buttons
     $("btnLoadDemo").addEventListener("click", loadDemoData);
     $("btnEmptyDemo").addEventListener("click", loadDemoData);
+    $("btnTopoDemo").addEventListener("click", loadDemoData);
+
+    // Initialize interactive topology module
+    if (window.AdviceTopology) {
+      window.AdviceTopology.init({
+        toast,
+        toastWithActions,
+        onOpenSwitch: (switchId) => {
+          if (!switchId) return;
+          state.selectedSwitchId = switchId;
+          state.selectedPortName = null;
+          switchView("results");
+          renderSwitchTabs();
+          renderRackVisualizer();
+          renderPortInspector();
+          renderPortTable();
+        },
+      });
+    }
 
     // Scan CTA
     $("btnScanNow").addEventListener("click", () => {
@@ -146,8 +167,13 @@
     state.view = v;
     $("tabSetup").classList.toggle("active", v === "setup");
     $("tabResults").classList.toggle("active", v === "results");
+    $("tabTopology").classList.toggle("active", v === "topology");
     $("viewSetup").classList.toggle("active", v === "setup");
     $("viewResults").classList.toggle("active", v === "results");
+    $("viewTopology").classList.toggle("active", v === "topology");
+    if (v === "topology" && window.AdviceTopology) {
+      window.AdviceTopology.onViewShown();
+    }
   }
 
   function updateBadges() {
@@ -706,6 +732,9 @@
     renderPortInspector();
     renderPortTable();
     updateBadges();
+    if (window.AdviceTopology) {
+      window.AdviceTopology.loadFromServer(sum);
+    }
   }
 
   function renderKPIs() {
