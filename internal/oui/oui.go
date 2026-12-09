@@ -51,6 +51,7 @@ func Lookup(mac string) VendorInfo {
 // 36-bit IEEE MA-S sub-allocated blocks (checked before 24-bit OUI).
 var maSDB = map[string]VendorInfo{
 	"8C:1F:64:66:3": {"CRISP", "Radar"},
+	"7C:83:34:E0:1": {"Balter", "IP Camera"},
 }
 
 // Curated offline OUI table covering common enterprise, security camera, VoIP, AP, switch, PC & IoT vendors.

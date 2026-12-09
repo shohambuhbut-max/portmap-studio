@@ -17,6 +17,12 @@ func TestParseONVIFProbeMatch(t *testing.T) {
 	if !ok || id2.Model != "DS-2CD2643G2-IZS" || id2.DeviceType != "IP Camera" {
 		t.Fatalf("unexpected bullet camera identity: %+v", id2)
 	}
+
+	balterXML := `<d:ProbeMatch><d:Scopes>onvif://www.onvif.org/type/video_encoder onvif://www.onvif.org/type/ptz onvif://www.onvif.org/hardware/IP-T1600IRE onvif://www.onvif.org/name/IP-T1600IRE</d:Scopes></d:ProbeMatch>`
+	id3, ok := ParseONVIFProbeMatch("192.168.65.8", balterXML)
+	if !ok || id3.Manufacturer != "Balter" || id3.Model != "IP-T1600IRE" || id3.DeviceType != "IP Camera" {
+		t.Fatalf("unexpected Balter camera identity: %+v", id3)
+	}
 }
 
 func TestParseHTTPFingerprint(t *testing.T) {

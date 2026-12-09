@@ -346,6 +346,8 @@ func ParseONVIFProbeMatch(senderIP, xmlBody string) (DeviceIdentity, bool) {
 		mfg = "Raythink"
 	case strings.Contains(combinedUpper, "SII-OP") || strings.Contains(combinedUpper, "OPGAL"):
 		mfg = "Opgal"
+	case strings.Contains(combinedUpper, "BALTER") || strings.HasPrefix(strings.ToUpper(model), "IP-T"):
+		mfg = "Balter"
 	}
 	if mfg == "" && mac != "" {
 		v := oui.Lookup(mac)
@@ -388,7 +390,7 @@ func classifyVideoDevice(model, name string, isPTZ, isNVR, isVideo, isAudio bool
 		return "Thermal Camera"
 	case strings.HasPrefix(mu, "DS-2DF") || strings.HasPrefix(mu, "DS-2DE") || strings.HasPrefix(mu, "RPZ") || strings.Contains(nu, "PTZ"):
 		return "Cam-PTZ"
-	case strings.HasPrefix(mu, "DS-2CD"):
+	case strings.HasPrefix(mu, "DS-2CD") || strings.HasPrefix(mu, "IP-T"):
 		return "IP Camera"
 	case isPTZ && !strings.HasPrefix(mu, "DS-2CD"):
 		return "Cam-PTZ"
