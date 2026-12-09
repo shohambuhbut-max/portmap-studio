@@ -588,7 +588,10 @@
 
           <!-- Observed (non-swept) Notice Banner -->
           <div class="fip-notice hidden" id="fipObservedNotice">
-            <strong>Observed Subnet (Not ARP-Swept):</strong> Used IPs below were seen on switches/devices only. For 100% verified empty IPs, add <span class="mono" id="fipNoticeCidr"></span> on Setup with <em>Active Subnet L2 ARP Sweep</em> enabled and re-scan.
+            <div>
+              <strong>Observed Subnet (Not Swept Live):</strong> Used IPs below came only from switch/device records. Click <strong>Verify Live Now</strong> to actively probe every IP in <span class="mono" id="fipNoticeCidr"></span> via paced ARP + ICMP ping.
+            </div>
+            <button class="btn btn-xs btn-primary" id="btnVerifyNoticeSubnet">Verify Live Now</button>
           </div>
 
           <!-- Available IPs Workspace Card -->
@@ -614,6 +617,7 @@
               </div>
 
               <div class="fip-copy-actions">
+                <button class="btn btn-xs btn-primary" id="btnVerifyActiveSubnet" title="Run a live paced ARP + ICMP ping sweep on this subnet to verify free IPs">Re-Verify Live</button>
                 <button class="btn btn-xs btn-outline" id="btnCopyNext5" title="Copy the next 5 available IPs in the current filter">Copy Next 5</button>
                 <button class="btn btn-xs btn-ink" id="btnCopyAllFree" title="Copy all filtered available IPs to clipboard">Copy All Free</button>
               </div>

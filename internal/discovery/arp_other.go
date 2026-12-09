@@ -13,12 +13,29 @@ import (
 	"adviceportmap/internal/oui"
 )
 
+type SweepSubnetResult struct {
+	ARPEntries []models.ARPEntry
+	AliveIPs   []string
+}
+
 func SendARPIP(ip net.IP) (string, bool) {
 	return "", false
 }
 
+func PingIP(ip net.IP, timeoutMs uint32) bool {
+	return false
+}
+
+func SweepSubnetThorough(ctx context.Context, cidr string, onProgress func(done, total int)) (*SweepSubnetResult, error) {
+	return &SweepSubnetResult{}, nil
+}
+
 func SweepSubnetARP(ctx context.Context, cidr string, onProgress func(done, total int)) ([]models.ARPEntry, error) {
 	return nil, nil
+}
+
+func DetectDefaultGateways() []string {
+	return nil
 }
 
 var arpLineRe = regexp.MustCompile(`(\d{1,3}(?:\.\d{1,3}){3})\D+([0-9a-fA-F]{1,2}[-:][0-9a-fA-F]{1,2}[-:][0-9a-fA-F]{1,2}[-:][0-9a-fA-F]{1,2}[-:][0-9a-fA-F]{1,2}[-:][0-9a-fA-F]{1,2})`)

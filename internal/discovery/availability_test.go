@@ -101,3 +101,26 @@ func TestBuildSubnetAvailability(t *testing.T) {
 		t.Fatalf("unexpected observed subnet: %+v", obs)
 	}
 }
+
+func TestBuildSubnetAvailabilityAliveAndGateways(t *testing.T) {
+	subs := BuildSubnetAvailability(AvailabilityInput{
+		SweptCIDRs:      []string{"192.168.65.0/24"},
+		AliveIPs:        []string{"192.168.65.10", "192.168.65.20"},
+		DefaultGateways: []string{"192.168.65.254"},
+		LocalSubnets: []models.LocalSubnetInfo{
+			{InterfaceName: "Ethernet", LocalIP: "192.168.65.229", CIDR: "192.168.65.0/24", HostCount: 254},
+		},
+	})
+	if len(subs) != 1 {
+		t.Fatalf("expected 1 subnet, got %d", len(subs))
+	}
+	sub := subs[0]
+	if sub.UsedCount != 4 || sub.AvailableCount != 250 {
+		t.Fatalf("expected 4 used / 250 free, got used=%d free=%d", sub.UsedCount, sub.AvailableCount)
+	}
+	for _, freeIP := range sub.AvailableIPs {
+		if freeIP == "192.168.65.10" || freeIP == "192.168.65.20" || freeIP == "192.168.65.229" || freeIP == "192.168.65.254" {
+			t.Fatalf("occupied IP %s leaked into AvailableIPs", freeIP)
+		}
+	}
+}

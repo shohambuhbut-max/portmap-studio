@@ -14,11 +14,14 @@ import (
 // AvailabilityInput bundles all observed IP sources from a scan so BuildSubnetAvailability
 // can accurately distinguish occupied vs empty/available IPv4 addresses.
 type AvailabilityInput struct {
-	SweptCIDRs   []string
-	ARPStore     *ARPStore
-	Switches     []models.SwitchResult
-	LocalSubnets []models.LocalSubnetInfo
-	RouterHost   string
+	SweptCIDRs      []string
+	ARPStore        *ARPStore
+	AliveIPs        []string // Ping/ARP-reachable IPs even without L2 MAC (e.g. routed subnets)
+	Switches        []models.SwitchResult
+	LocalSubnets    []models.LocalSubnetInfo
+	DefaultGateways []string // Configured Windows default gateways (reserved even if silent)
+	RouterHost      string
+	ExistingUsed    []models.UsedIPInfo // Optional previously known used IPs (preserved during live re-probe)
 }
 
 type usedCandidate struct {
@@ -66,7 +69,7 @@ func BuildSubnetAvailability(in AvailabilityInput) []models.SubnetAvailability {
 		}
 	}
 
-	// 1. Local PC network interfaces (so this PC's own IP is never reported as free)
+	// 1. Local PC network interfaces & default gateways (so this PC and gateways are never reported as free)
 	for _, ls := range in.LocalSubnets {
 		if ls.LocalIP != "" {
 			lbl := "This PC"
@@ -76,11 +79,37 @@ func BuildSubnetAvailability(in AvailabilityInput) []models.SubnetAvailability {
 			setUsed(ls.LocalIP, lbl, "", "local", 25)
 		}
 	}
+	for _, gw := range in.DefaultGateways {
+		if strings.TrimSpace(gw) != "" {
+			setUsed(gw, "Default Gateway", "", "gateway", 28)
+		}
+	}
+
+	// 1b. Preserved existing used IPs (e.g. during single-subnet live re-probe)
+	for _, u := range in.ExistingUsed {
+		prio := 12
+		switch u.Kind {
+		case "switch":
+			prio = 48
+		case "device":
+			prio = 38
+		case "gateway":
+			prio = 28
+		case "local":
+			prio = 24
+		}
+		setUsed(u.IP, u.Label, u.MAC, u.Kind, prio)
+	}
 
 	// 2. Optional Router / Gateway IP
 	if strings.TrimSpace(in.RouterHost) != "" {
 		setUsed(in.RouterHost, "Core Router / Gateway", "", "gateway", 30)
 		recordInferred(in.RouterHost)
+	}
+
+	// 2b. Alive IPs detected via ICMP Echo / active probe (even without L2 MAC on routed subnets)
+	for _, ipStr := range in.AliveIPs {
+		setUsed(ipStr, "Active host (ICMP ping)", "", "arp", 8)
 	}
 
 	// 3. All ARPStore entries (SendARP, local ARP, router ARP, switch ARP, ONVIF/SADP, LLDP)

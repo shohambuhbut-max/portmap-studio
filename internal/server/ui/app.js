@@ -269,6 +269,8 @@
       if (!ips.length) { toast("No available IPs match the current filter.", "err"); return; }
       copyText(ips.join("\n"), `Copied all ${ips.length} available IP(s)`);
     });
+    $("btnVerifyActiveSubnet").addEventListener("click", verifyActiveSubnetLive);
+    $("btnVerifyNoticeSubnet").addEventListener("click", verifyActiveSubnetLive);
   }
 
   function switchView(v) {
@@ -1553,7 +1555,7 @@
         const active = s.cidr === state.selectedFreeSubnet ? "active" : "";
         const utilPct = s.totalUsable > 0 ? Math.round((s.usedCount * 100) / s.totalUsable) : 0;
         const badge = s.swept
-          ? `<span class="fip-badge fip-badge-swept">ARP Swept</span>`
+          ? `<span class="fip-badge fip-badge-swept">ARP + ICMP</span>`
           : `<span class="fip-badge fip-badge-obs">Observed</span>`;
         return `
           <div class="sw-tab fip-sub-tab ${active}" data-cidr="${esc(s.cidr)}">
@@ -1791,6 +1793,44 @@
 
   function ipToInt(ip) {
     return String(ip || "").split(".").reduce((acc, o) => ((acc << 8) + (Number(o) || 0)) >>> 0, 0);
+  }
+
+  async function verifyActiveSubnetLive() {
+    const sub = getActiveFreeSubnet();
+    if (!sub) return;
+    if (state.summary && state.summary.isDemo) {
+      toast("Demo Mode uses simulated IPs — scan your real network to run live ARP + ICMP verification.", "err");
+      return;
+    }
+    const btn1 = $("btnVerifyActiveSubnet");
+    const btn2 = $("btnVerifyNoticeSubnet");
+    btn1.disabled = true;
+    btn2.disabled = true;
+    btn1.textContent = "Probing ARP+ICMP...";
+    btn2.textContent = "Probing...";
+    try {
+      const res = await fetch("/api/subnets/probe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cidr: sub.cidr }),
+      });
+      const data = await res.json();
+      if (data.error) throw new Error(data.error);
+      if (data.subnets && state.summary) {
+        state.summary.subnets = data.subnets;
+      }
+      renderFreeIpsView();
+      updateBadges();
+      const u = data.subnet;
+      toast(`Verified ${u.cidr}: ${u.usedCount} used, ${u.availableCount} empty/available IPs.`, "ok");
+    } catch (err) {
+      toast("Subnet probe failed: " + err.message, "err");
+    } finally {
+      btn1.disabled = false;
+      btn2.disabled = false;
+      btn1.textContent = "Re-Verify Live";
+      btn2.textContent = "Verify Live Now";
+    }
   }
 
   function copyText(text, successMsg) {

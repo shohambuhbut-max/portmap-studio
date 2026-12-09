@@ -1746,6 +1746,10 @@ html, body {
 }
 
 .fip-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   background: #fffbeb;
   border: 1px solid #fcd34d;
   border-left: 4px solid #d97706;

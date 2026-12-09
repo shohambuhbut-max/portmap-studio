@@ -67,6 +67,7 @@ func (s *AppServer) Start() (string, *http.Server, error) {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/subnets", s.handleSubnets)
+	mux.HandleFunc("/api/subnets/probe", s.handleProbeSubnet)
 	mux.HandleFunc("/api/discover-switches", s.handleDiscoverSwitches)
 	mux.HandleFunc("/api/test-switch", s.handleTestSwitch)
 	mux.HandleFunc("/api/scan", s.handleStartScan)
@@ -115,6 +116,98 @@ func (s *AppServer) broadcast(ev models.ScanEvent) {
 
 func (s *AppServer) handleSubnets(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, discovery.DetectLocalSubnets())
+}
+
+// handleProbeSubnet runs a fresh paced ARP + ICMP sweep on a single CIDR subnet,
+// merges results with the active scan summary's switches/devices, and updates summary.Subnets.
+func (s *AppServer) handleProbeSubnet(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST required", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		CIDR string `json:"cidr"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.CIDR) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "CIDR is required"})
+		return
+	}
+	cidr := strings.TrimSpace(body.CIDR)
+	ctx, cancel := context.WithTimeout(r.Context(), 50*time.Second)
+	defer cancel()
+
+	res, err := discovery.SweepSubnetThorough(ctx, cidr, nil)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+
+	arpStore := discovery.NewARPStore()
+	arpStore.AddBatch(res.ARPEntries)
+	if localEntries, err := discovery.ReadLocalARPTable(ctx); err == nil {
+		arpStore.AddBatch(localEntries)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var switches []models.SwitchResult
+	var existingUsed []models.UsedIPInfo
+	if s.lastSummary != nil {
+		switches = s.lastSummary.Switches
+		for _, sub := range s.lastSummary.Subnets {
+			if sub.CIDR == cidr {
+				existingUsed = sub.UsedIPs
+				break
+			}
+		}
+	}
+
+	rebuilt := discovery.BuildSubnetAvailability(discovery.AvailabilityInput{
+		SweptCIDRs:      []string{cidr},
+		ARPStore:        arpStore,
+		AliveIPs:        res.AliveIPs,
+		Switches:        switches,
+		LocalSubnets:    discovery.DetectLocalSubnets(),
+		DefaultGateways: discovery.DetectDefaultGateways(),
+		ExistingUsed:    existingUsed,
+	})
+
+	var updated *models.SubnetAvailability
+	for i := range rebuilt {
+		if rebuilt[i].CIDR == cidr {
+			cp := rebuilt[i]
+			updated = &cp
+			break
+		}
+	}
+	if updated == nil && len(rebuilt) > 0 {
+		cp := rebuilt[0]
+		updated = &cp
+	}
+	if updated == nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "Could not analyze subnet"})
+		return
+	}
+
+	if s.lastSummary != nil {
+		replaced := false
+		for i := range s.lastSummary.Subnets {
+			if s.lastSummary.Subnets[i].CIDR == updated.CIDR {
+				s.lastSummary.Subnets[i] = *updated
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			s.lastSummary.Subnets = append([]models.SubnetAvailability{*updated}, s.lastSummary.Subnets...)
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"subnet":  updated,
+		"subnets": func() []models.SubnetAvailability { if s.lastSummary != nil { return s.lastSummary.Subnets }; return rebuilt }(),
+	})
 }
 
 func (s *AppServer) handleDiscoverSwitches(w http.ResponseWriter, r *http.Request) {

@@ -86,6 +86,7 @@ func RunScan(ctx context.Context, req models.ScanRequest, sink ProgressSink) *mo
 	var (
 		sweptMu    sync.Mutex
 		sweptCIDRs []string
+		aliveIPs   []string
 	)
 	if opts.ActiveARPSweep && len(opts.Subnets) > 0 {
 		var validCIDRs []string
@@ -95,10 +96,11 @@ func RunScan(ctx context.Context, req models.ScanRequest, sink ProgressSink) *mo
 			}
 		}
 		if len(validCIDRs) > 0 {
-			emitProgress(sink, 12, fmt.Sprintf("ARP sweeping %d subnet(s) in parallel", len(validCIDRs)))
-			emitLog(sink, "info", fmt.Sprintf("Starting parallel L2 SendARP sweep on %s...", strings.Join(validCIDRs, ", ")))
+			emitProgress(sink, 12, fmt.Sprintf("ARP + ICMP sweeping %d subnet(s)", len(validCIDRs)))
+			emitLog(sink, "info", fmt.Sprintf("Starting paced L2 SendARP + ICMP sweep on %s...", strings.Join(validCIDRs, ", ")))
 			var arpWG sync.WaitGroup
-			arpSem := make(chan struct{}, 4)
+			// Limit to 2 concurrent subnets so switches don't drop packets under ARP broadcast storm policing
+			arpSem := make(chan struct{}, 2)
 			for _, cidr := range validCIDRs {
 				arpWG.Add(1)
 				go func(c string) {
@@ -108,16 +110,19 @@ func RunScan(ctx context.Context, req models.ScanRequest, sink ProgressSink) *mo
 					if ctx.Err() != nil {
 						return
 					}
-					entries, err := discovery.SweepSubnetARP(ctx, c, nil)
+					res, err := discovery.SweepSubnetThorough(ctx, c, nil)
 					if err != nil {
-						emitLog(sink, "warn", fmt.Sprintf("ARP sweep %s skipped: %v", c, err))
+						emitLog(sink, "warn", fmt.Sprintf("Subnet sweep %s skipped: %v", c, err))
 						return
 					}
-					arpStore.AddBatch(entries)
+					arpStore.AddBatch(res.ARPEntries)
 					sweptMu.Lock()
-					sweptCIDRs = append(sweptCIDRs, c)
+					aliveIPs = append(aliveIPs, res.AliveIPs...)
+					if ctx.Err() == nil {
+						sweptCIDRs = append(sweptCIDRs, c)
+					}
 					sweptMu.Unlock()
-					emitLog(sink, "ok", fmt.Sprintf("Subnet %s responded with %d live IP-MAC pairs", c, len(entries)))
+					emitLog(sink, "ok", fmt.Sprintf("Subnet %s responded with %d active IP(s) (%d IP-MAC pairs)", c, len(res.AliveIPs), len(res.ARPEntries)))
 				}(cidr)
 			}
 			arpWG.Wait()
@@ -353,17 +358,25 @@ func RunScan(ctx context.Context, req models.ScanRequest, sink ProgressSink) *mo
 		}
 	}
 
-	// Phase 5: Compute available/empty IP addresses per analyzed subnet
+	// Phase 5: Re-harvest Windows local ARP cache after all switch/HTTP/ONVIF/ICMP traffic,
+	// then compute available/empty IP addresses per analyzed subnet.
+	if opts.UseLocalARP && ctx.Err() == nil {
+		if postEntries, err := discovery.ReadLocalARPTable(ctx); err == nil {
+			arpStore.AddBatch(postEntries)
+		}
+	}
 	routerHost := ""
 	if opts.RouterARP.Enabled {
 		routerHost = opts.RouterARP.Host
 	}
 	summary.Subnets = discovery.BuildSubnetAvailability(discovery.AvailabilityInput{
-		SweptCIDRs:   sweptCIDRs,
-		ARPStore:     arpStore,
-		Switches:     summary.Switches,
-		LocalSubnets: discovery.DetectLocalSubnets(),
-		RouterHost:   routerHost,
+		SweptCIDRs:      sweptCIDRs,
+		ARPStore:        arpStore,
+		AliveIPs:        aliveIPs,
+		Switches:        summary.Switches,
+		LocalSubnets:    discovery.DetectLocalSubnets(),
+		DefaultGateways: discovery.DetectDefaultGateways(),
+		RouterHost:      routerHost,
 	})
 	if len(summary.Subnets) > 0 {
 		totalFree := 0
