@@ -207,7 +207,7 @@ func (s *AppServer) handleNetworkExportFile(w http.ResponseWriter, r *http.Reque
 	}
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
-		name = "Advice_Network_" + time.Now().Format("2006-01-02_1504")
+		name = "Network_Snapshot_" + time.Now().Format("2006-01-02_1504")
 	}
 	snap := &models.SavedNetwork{
 		SavedNetworkMeta: computeNetworkMeta(sanitizeNetworkID(name), name, strings.TrimSpace(req.Notes), sum),
@@ -220,12 +220,12 @@ func (s *AppServer) handleNetworkExportFile(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	defName := sanitizeNetworkID(name) + ".apm.json"
+	defName := sanitizeNetworkID(name) + ".pmap.json"
 	savePath, cancelled, dlgErr := ShowSaveFileDialog(
 		ownerHwnd,
 		"Export Saved Network Snapshot",
 		defName,
-		"Advice PortMap Snapshot (*.apm.json;*.json)\x00*.apm.json;*.json\x00All Files (*.*)\x00*.*\x00\x00",
+		"PortMap Snapshot (*.pmap.json;*.json)\x00*.pmap.json;*.json\x00All Files (*.*)\x00*.*\x00\x00",
 		"json",
 	)
 	if cancelled {
@@ -254,7 +254,7 @@ func (s *AppServer) handleNetworkImportFile(w http.ResponseWriter, r *http.Reque
 	openPath, cancelled, dlgErr := ShowOpenFileDialog(
 		ownerHwnd,
 		"Open Saved Network Snapshot",
-		"Advice PortMap Snapshot (*.apm.json;*.json)\x00*.apm.json;*.json\x00All Files (*.*)\x00*.*\x00\x00",
+		"PortMap Snapshot (*.pmap.json;*.apm.json;*.json)\x00*.pmap.json;*.apm.json;*.json\x00All Files (*.*)\x00*.*\x00\x00",
 	)
 	if cancelled {
 		writeJSON(w, http.StatusOK, map[string]any{"cancelled": true})
@@ -271,7 +271,7 @@ func (s *AppServer) handleNetworkImportFile(w http.ResponseWriter, r *http.Reque
 	}
 	var snap models.SavedNetwork
 	if err := json.Unmarshal(b, &snap); err != nil || snap.Summary == nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Selected file is not a valid Advice PortMap network snapshot."})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Selected file is not a valid PortMap network snapshot."})
 		return
 	}
 	if snap.Name == "" {

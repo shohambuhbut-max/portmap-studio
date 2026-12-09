@@ -69,7 +69,38 @@
     $("btnCancelSaveNet").addEventListener("click", () => $("saveNetModal").classList.add("hidden"));
     $("btnConfirmSaveNet").addEventListener("click", () => saveCurrentNetwork(false));
     $("btnSaveNetToFile").addEventListener("click", () => saveCurrentNetwork(true));
+    $("snName").addEventListener("keydown", (e) => { if (e.key === "Enter") saveCurrentNetwork(false); });
+    $("snNotes").addEventListener("keydown", (e) => { if (e.key === "Enter") saveCurrentNetwork(false); });
     $("btnImportNetworkFile").addEventListener("click", importNetworkFile);
+
+    // Password eye toggle + Clear All + Switch Jump + Global Escape
+    $("btnToggleDefPass").addEventListener("click", () => {
+      const inp = $("defPass");
+      inp.type = inp.type === "password" ? "text" : "password";
+    });
+    $("btnClearSwitches").addEventListener("click", () => {
+      if (!confirm(`Clear all ${state.switches.length} switches from the scan list?`)) return;
+      state.switches = [];
+      state.testStatus = {};
+      renderSwitchList();
+      updateBadges();
+    });
+    $("switchJumpSelect").addEventListener("change", (e) => {
+      state.selectedSwitchId = e.target.value;
+      state.selectedPortName = null;
+      renderSwitchTabs();
+      renderRackVisualizer();
+      renderPortInspector();
+      renderPortTable();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        $("switchModal").classList.add("hidden");
+        $("bulkModal").classList.add("hidden");
+        $("saveNetModal").classList.add("hidden");
+        $("exportPopover").classList.add("hidden");
+      }
+    });
     $("btnSnapRescan").addEventListener("click", () => {
       if (!state.switches.length) {
         toast("This snapshot has no switch targets saved; add switches on Setup.", "err");
@@ -369,7 +400,7 @@
     const d = getDefaultCreds();
     btn.disabled = true;
     btn.textContent = "Discovering...";
-    appendLog(nowTime(), "info", `Auto-discovering Advice switches on ${subnets.join(", ")} (SNMP: ${d.snmpCommunity})...`);
+    appendLog(nowTime(), "info", `Auto-discovering managed switches on ${subnets.join(", ")} (SNMP: ${d.snmpCommunity})...`);
     try {
       const res = await fetch("/api/discover-switches", {
         method: "POST",
@@ -431,7 +462,7 @@
       $("qaHost").focus();
       return;
     }
-    const name = $("qaName").value.trim() || `ADV-${host.split(".").pop()}`;
+    const name = $("qaName").value.trim() || `SW-${host.split(".").pop()}`;
     const d = getDefaultCreds();
     state.switches.push({
       id: "sw-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
@@ -460,7 +491,7 @@
       const parts = line.split(/[,\t;]+/).map((p) => p.trim());
       const host = parts[0];
       if (!host) continue;
-      const name = parts[1] || `ADV-${host.split(".").pop()}`;
+      const name = parts[1] || `SW-${host.split(".").pop()}`;
       state.switches.push({
         id: "sw-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6) + added,
         name,
@@ -481,6 +512,7 @@
 
   function renderSwitchList() {
     const list = $("switchList");
+    $("btnClearSwitches").classList.toggle("hidden", state.switches.length < 2);
     if (!state.switches.length) {
       list.innerHTML = `
         <div class="switch-empty">
@@ -559,7 +591,7 @@
       name: "", host: "", protocol: d.protocol, username: d.username, password: d.password,
       enablePassword: "", snmpVersion: "2c", snmpCommunity: d.snmpCommunity,
     };
-    $("modalTitle").textContent = idx >= 0 ? `Edit Switch — ${sw.name || sw.host}` : "Add Advice Switch";
+    $("modalTitle").textContent = idx >= 0 ? `Edit Switch — ${sw.name || sw.host}` : "Add Managed Switch";
     $("mName").value = sw.name || "";
     $("mHost").value = sw.host || "";
     $("mProto").value = sw.protocol || "auto";
@@ -596,7 +628,7 @@
     }
     const item = {
       id: state.editingSwitchIdx >= 0 ? state.switches[state.editingSwitchIdx].id : "sw-" + Date.now(),
-      name: $("mName").value.trim() || `ADV-${host.split(".").pop()}`,
+      name: $("mName").value.trim() || `SW-${host.split(".").pop()}`,
       host,
       protocol: $("mProto").value,
       snmpVersion: $("mSnmpVer").value,
@@ -665,7 +697,7 @@
 
   async function startScan() {
     if (!state.switches.length) {
-      toast("Add at least one Advice switch first (or click Demo to preview).", "err");
+      toast("Add at least one switch first (or click Auto-Discover / Demo).", "err");
       switchView("setup");
       return;
     }
@@ -728,7 +760,7 @@
       state.activeSnapshot = null;
       applySummary(sum);
       switchView("results");
-      toast("Loaded 3-switch Advice Demo Network. Click any port or Export Excel!", "ok");
+      toast("Loaded 3-switch Demo Network. Click any port, open Topology Map, or Export Excel!", "ok");
     } catch (err) {
       toast("Failed to load demo: " + err.message, "err");
     }
@@ -745,11 +777,15 @@
 
   function renderSavedNetworks() {
     const el = $("savedNetList");
+    const hint = $("savedNetHint");
     $("savedNetCount").textContent = String(state.savedNetworks.length);
     if (!state.savedNetworks.length) {
-      el.innerHTML = `<div class="saved-net-empty">No saved networks yet. After scanning a site, click <strong>Save Network</strong> in the top bar to store it here.</div>`;
+      el.classList.add("hidden");
+      if (hint) hint.classList.remove("hidden");
       return;
     }
+    el.classList.remove("hidden");
+    if (hint) hint.classList.add("hidden");
     el.innerHTML = state.savedNetworks
       .map((n) => {
         const dt = n.scannedAt ? new Date(n.scannedAt).toLocaleString([], { month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit" }) : "";
@@ -1011,6 +1047,17 @@
         </div>`;
     });
 
+    // Populate quick-jump dropdown when scanning > 4 switches
+    const jump = $("switchJumpSelect");
+    if (s.switches.length > 4) {
+      jump.classList.remove("hidden");
+      jump.innerHTML = `<option value="ALL">All Switches (${s.switches.length})</option>` +
+        s.switches.map((sw) => `<option value="${esc(sw.id)}">${esc(sw.name)} (${esc(sw.host)})${sw.location ? " — " + esc(sw.location) : ""}</option>`).join("");
+      jump.value = state.selectedSwitchId;
+    } else {
+      jump.classList.add("hidden");
+    }
+
     el.innerHTML = html;
     el.querySelectorAll(".sw-tab").forEach((tab) => {
       tab.addEventListener("click", () => {
@@ -1038,6 +1085,7 @@
     }
     rack.classList.remove("hidden");
 
+    $("rackVendor").textContent = (sw.manufacturer || "SWITCH").toUpperCase();
     $("rackModel").textContent = sw.model || sw.name;
     $("rackProto").textContent = sw.protocolUsed || "SNMP";
     $("rackSpecs").innerHTML = `
@@ -1045,8 +1093,21 @@
       ${sw.firmware ? `<span>FW: <b>${esc(sw.firmware)}</b></span>` : ""}
       ${sw.uptime ? `<span>UP: <b>${esc(sw.uptime)}</b></span>` : ""}
       <span>ACTIVE: <b>${sw.activePorts}/${sw.totalPorts}</b></span>
-      ${sw.totalPoeWatts > 0 ? `<span>PoE: <b>${sw.totalPoeWatts.toFixed(1)}W${sw.poeBudgetWatts ? " / " + sw.poeBudgetWatts + "W" : ""}</b></span>` : ""}
     `;
+    const poeMeter = $("rackPoeMeter");
+    if (sw.totalPoeWatts > 0 || sw.poeBudgetWatts > 0) {
+      poeMeter.classList.remove("hidden");
+      const budget = sw.poeBudgetWatts || 0;
+      const pct = budget > 0 ? Math.min(100, Math.round((sw.totalPoeWatts * 100) / budget)) : 0;
+      $("rackPoeLabel").textContent = budget > 0
+        ? `PoE ${sw.totalPoeWatts.toFixed(1)}W / ${budget}W (${pct}%)`
+        : `PoE ${sw.totalPoeWatts.toFixed(1)}W`;
+      const fill = $("rackPoeFill");
+      fill.style.width = `${budget > 0 ? Math.max(4, pct) : 40}%`;
+      fill.classList.toggle("high", pct >= 80);
+    } else {
+      poeMeter.classList.add("hidden");
+    }
 
     const copper = sw.ports.filter((p) => p.mediaType !== "SFP");
     const sfp = sw.ports.filter((p) => p.mediaType === "SFP");
@@ -1269,11 +1330,14 @@
 
       if (swRows.length > 0) {
         const locPart = sw.location ? ` &mdash; ${esc(sw.location)}` : "";
+        const poePill = sw.totalPoeWatts > 0
+          ? ` &nbsp;<span class="badge badge-poe">${sw.totalPoeWatts.toFixed(1)}W${sw.poeBudgetWatts ? " / " + sw.poeBudgetWatts + "W" : ""}</span>`
+          : "";
         rows.push(`
           <tr class="row-section">
             <td colspan="8">
               ${esc(sw.name)}${locPart}
-              <span class="sec-meta">${esc(sw.host)} &bull; ${esc(sw.manufacturer || "Advice")} ${esc(sw.model || "")} &bull; ${sw.activePorts}/${sw.totalPorts} ports active</span>
+              <span class="sec-meta">${esc(sw.host)} &bull; ${esc(sw.manufacturer || "")} ${esc(sw.model || "")} &bull; ${sw.activePorts}/${sw.totalPorts} ports active</span>${poePill}
             </td>
           </tr>`);
         rows.push(...swRows);
@@ -1422,7 +1486,7 @@
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = url;
-        a.download = `Advice_Switch_Map_${new Date().toISOString().slice(0, 10)}.xlsx`;
+        a.download = `Switch_Port_Map_${new Date().toISOString().slice(0, 10)}.xlsx`;
         a.click();
         URL.revokeObjectURL(url);
         toast("Downloaded Excel workbook (.xlsx).", "ok");

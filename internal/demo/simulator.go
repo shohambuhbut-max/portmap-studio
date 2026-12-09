@@ -154,30 +154,30 @@ func BuildDemoSummary() *models.ScanSummary {
 		[]models.ConnectedDevice{dev("00:11:32:9A:14:01", "10.10.30.5", "nas-nvr-01.corp.local", "30", "router-snmp")}, nil, false, "")
 	setPort(sw1Ports, 15, "Access Control Panel", 100, "30", 6.2,
 		[]models.ConnectedDevice{dev("00:17:61:4B:15:01", "10.10.30.40", "zk-door-main.local", "30", "router-snmp")}, nil, false, "")
-	setPort(sw1Ports, 16, "Advice Smart UPS", 100, "10", 0,
-		[]models.ConnectedDevice{dev("00:0C:15:88:16:01", "10.10.1.20", "ups-rack-main.local", "10", "sendarp")}, nil, false, "")
+	setPort(sw1Ports, 16, "Rack Smart UPS", 100, "10", 0,
+		[]models.ConnectedDevice{dev("00:C0:B7:88:16:01", "10.10.1.20", "ups-rack-main.local", "10", "sendarp")}, nil, false, "")
 	setPort(sw1Ports, 19, "Conference Room Display", 1000, "10", 0,
 		[]models.ConnectedDevice{dev("A4:83:E7:21:19:01", "", "", "10", "")}, nil, false, "")
 	setPort(sw1Ports, 25, "Fiber Uplink -> Floor 2 SW", 10000, "Trunk", 0,
 		[]models.ConnectedDevice{
-			dev("00:30:4F:A0:02:00", "10.10.1.12", "ADV-SW-FL2", "10", "switch-mgmt"),
+			dev("00:30:4F:A0:02:00", "10.10.1.12", "SW-FL2", "10", "switch-mgmt"),
 			dev("34:17:EB:44:21:01", "10.10.10.101", "ws-eng-01.corp.local", "10", "sendarp"),
 			dev("34:17:EB:44:21:02", "10.10.10.102", "ws-eng-02.corp.local", "10", "sendarp"),
 			dev("98:E7:F4:44:21:03", "10.10.10.103", "ws-eng-03.corp.local", "10", "sendarp"),
 			dev("24:6E:96:44:21:04", "10.10.10.104", "srv-build-01.corp.local", "10", "sendarp"),
 		},
-		&models.LLDPNeighbor{PortName: "Te1/0/25", SystemName: "ADV-SW-FL2", SystemDesc: "Advice ADV-SWM24G4C Managed Switch", RemotePort: "Gi1/0/25", ManagementIP: "10.10.1.12"},
-		true, "LLDP -> ADV-SW-FL2 (Gi1/0/25)",
+		&models.LLDPNeighbor{PortName: "Te1/0/25", SystemName: "SW-FL2", SystemDesc: "Managed L2+ Switch SWM24G4C", RemotePort: "Gi1/0/25", ManagementIP: "10.10.1.12"},
+		true, "LLDP -> SW-FL2 (Gi1/0/25)",
 	)
 	setPort(sw1Ports, 26, "Fiber Uplink -> Gate PoE SW", 1000, "Trunk", 0,
 		[]models.ConnectedDevice{
-			dev("00:30:4F:A0:03:00", "10.10.1.13", "ADV-SW-GATE", "10", "switch-mgmt"),
+			dev("00:30:4F:A0:03:00", "10.10.1.13", "SW-GATE", "10", "switch-mgmt"),
 			dev("28:57:BE:99:31:01", "10.10.30.31", "cam-gate-lpr.local", "30", "router-snmp"),
 			dev("28:57:BE:99:31:02", "10.10.30.32", "cam-gate-east.local", "30", "router-snmp"),
 			dev("00:A8:59:99:31:03", "10.10.40.201", "intercom-gate.local", "40", "router-snmp"),
 		},
-		&models.LLDPNeighbor{PortName: "Te1/0/26", SystemName: "ADV-SW-GATE", SystemDesc: "Advice ADV-SWM8P2F Managed PoE Switch", RemotePort: "SFP 9", ManagementIP: "10.10.1.13"},
-		true, "LLDP -> ADV-SW-GATE (SFP 9)",
+		&models.LLDPNeighbor{PortName: "Te1/0/26", SystemName: "SW-GATE", SystemDesc: "Managed PoE Switch SWM8P2F", RemotePort: "SFP 9", ManagementIP: "10.10.1.13"},
+		true, "LLDP -> SW-GATE (SFP 9)",
 	)
 
 	// Switch 2: Advice ADV-SWM24G4C (Floor 2 Office Access Switch - 24 RJ45 + 4 Combo SFP)
@@ -222,13 +222,13 @@ func BuildDemoSummary() *models.ScanSummary {
 	setPort(sw2Ports, 11, "Guest Dock Port", 1000, "20", 0, []models.ConnectedDevice{dev("D2:41:8E:10:11:99", "", "", "20", "")}, nil, false, "")
 	setPort(sw2Ports, 25, "Fiber Uplink -> Core SW", 1000, "Trunk", 0,
 		[]models.ConnectedDevice{
-			dev("00:30:4F:A0:01:00", "10.10.1.11", "ADV-SW-CORE-01", "10", "switch-mgmt"),
+			dev("00:30:4F:A0:01:00", "10.10.1.11", "SW-CORE-01", "10", "switch-mgmt"),
 			dev("08:5B:0E:A1:10:01", "10.10.1.1", "fw-core-01.corp.local", "10", "router-snmp"),
 			dev("54:BF:64:18:09:02", "10.10.10.51", "pc-reception-01.corp.local", "10", "sendarp"),
 			dev("2C:44:FD:50:12:01", "10.10.10.80", "prn-hp-floor1.corp.local", "10", "sendarp"),
 		},
-		&models.LLDPNeighbor{PortName: "Gi1/0/25", SystemName: "ADV-SW-CORE-01", SystemDesc: "Advice ADV-SWM24P4X Managed PoE+ Switch", RemotePort: "Te1/0/25", ManagementIP: "10.10.1.11"},
-		true, "LLDP -> ADV-SW-CORE-01 (Te1/0/25)",
+		&models.LLDPNeighbor{PortName: "Gi1/0/25", SystemName: "SW-CORE-01", SystemDesc: "Managed PoE+ Switch SWM24P4X", RemotePort: "Te1/0/25", ManagementIP: "10.10.1.11"},
+		true, "LLDP -> SW-CORE-01 (Te1/0/25)",
 	)
 
 	// Switch 3: Advice ADV-SWM8P2F (Security Gate Industrial PoE Switch - 8 RJ45 PoE + 2 SFP)
@@ -269,14 +269,14 @@ func BuildDemoSummary() *models.ScanSummary {
 	setPort(sw3Ports, 5, "Barrier RFID Reader", 100, "30", 4.1, []models.ConnectedDevice{dev("00:17:61:99:31:05", "10.10.30.45", "rfid-gate-01.local", "30", "router-snmp")}, nil, false, "")
 	setPort(sw3Ports, 9, "Fiber Uplink -> Core SW", 1000, "Trunk", 0,
 		[]models.ConnectedDevice{
-			dev("00:30:4F:A0:01:00", "10.10.1.11", "ADV-SW-CORE-01", "10", "switch-mgmt"),
+			dev("00:30:4F:A0:01:00", "10.10.1.11", "SW-CORE-01", "10", "switch-mgmt"),
 			dev("00:11:32:9A:14:01", "10.10.30.5", "nas-nvr-01.corp.local", "30", "router-snmp"),
 		},
-		&models.LLDPNeighbor{PortName: "SFP 9", SystemName: "ADV-SW-CORE-01", SystemDesc: "Advice ADV-SWM24P4X Managed PoE+ Switch", RemotePort: "Te1/0/26", ManagementIP: "10.10.1.11"},
-		true, "LLDP -> ADV-SW-CORE-01 (Te1/0/26)",
+		&models.LLDPNeighbor{PortName: "SFP 9", SystemName: "SW-CORE-01", SystemDesc: "Managed PoE+ Switch SWM24P4X", RemotePort: "Te1/0/26", ManagementIP: "10.10.1.11"},
+		true, "LLDP -> SW-CORE-01 (Te1/0/26)",
 	)
 
-	makeSwitch := func(id, name, host, proto, model, fw, uptime, baseMAC, loc string, dur int64, ports []models.PortInfo) models.SwitchResult {
+	makeSwitch := func(id, name, host, proto, model, fw, uptime, baseMAC, loc string, budget float64, dur int64, ports []models.PortInfo) models.SwitchResult {
 		sw := models.SwitchResult{
 			ID:             id,
 			Name:           name,
@@ -284,14 +284,15 @@ func BuildDemoSummary() *models.ScanSummary {
 			ProtocolUsed:   proto,
 			Success:        true,
 			SysName:        name,
-			SysDescr:       fmt.Sprintf("Advice Electronics %s L2+ Managed Switch, Firmware %s", model, fw),
-			Manufacturer:   "Advice",
+			SysDescr:       fmt.Sprintf("Managed L2+ Switch %s, Firmware %s", model, fw),
+			Manufacturer:   "Managed",
 			Model:          model,
 			Firmware:       fw,
 			Username:       "admin",
 			Uptime:         uptime,
 			BaseMAC:        baseMAC,
 			Location:       loc,
+			PoEBudgetWatts: budget,
 			ScanDurationMs: dur,
 			ScannedAt:      now,
 			Ports:          ports,
@@ -327,9 +328,9 @@ func BuildDemoSummary() *models.ScanSummary {
 	}
 
 	switches := []models.SwitchResult{
-		makeSwitch("demo-1", "ADV-SW-CORE-01", "10.10.1.11", "SNMPv2c", "ADV-SWM24P4X", "v2.4.18", "48d 14h 22m", "00:30:4F:A0:01:00", "Main Rack / IDF-1", 420, sw1Ports),
-		makeSwitch("demo-2", "ADV-SW-FL2", "10.10.1.12", "SSH", "ADV-SWM24G4C", "v2.3.11", "31d 06h 15m", "00:30:4F:A0:02:00", "Floor 2 Closet", 1180, sw2Ports),
-		makeSwitch("demo-3", "ADV-SW-GATE", "10.10.1.13", "SNMPv2c", "ADV-SWM8P2F", "v1.9.04", "112d 03h 41m", "00:30:4F:A0:03:00", "Security Gate Cabinet", 310, sw3Ports),
+		makeSwitch("demo-1", "SW-CORE-01", "10.10.1.11", "SNMPv2c", "SWM24P4X", "v2.4.18", "48d 14h 22m", "00:30:4F:A0:01:00", "Main Rack / IDF-1", 370, 420, sw1Ports),
+		makeSwitch("demo-2", "SW-FL2", "10.10.1.12", "SSH", "SWM24G4C", "v2.3.11", "31d 06h 15m", "00:30:4F:A0:02:00", "Floor 2 Closet", 0, 1180, sw2Ports),
+		makeSwitch("demo-3", "SW-GATE", "10.10.1.13", "SNMPv2c", "SWM8P2F", "v1.9.04", "112d 03h 41m", "00:30:4F:A0:03:00", "Security Gate Cabinet", 240, 310, sw3Ports),
 	}
 
 	summary := &models.ScanSummary{

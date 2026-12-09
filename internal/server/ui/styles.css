@@ -416,12 +416,52 @@ html, body {
   align-items: end;
 }
 
+/* Custom warm-slate scrollbars */
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: #c9c6bb; border-radius: 99px; border: 2px solid transparent; background-clip: padding-box; }
+::-webkit-scrollbar-thumb:hover { background: #9ca0a9; border: 2px solid transparent; background-clip: padding-box; }
+
 .switch-list {
   display: flex;
   flex-direction: column;
   gap: 8px;
   min-height: 110px;
+  max-height: 360px;
+  overflow-y: auto;
+  padding-right: 3px;
 }
+
+.saved-net-card { padding: 11px 16px; }
+.saved-net-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.saved-net-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.saved-net-hint { margin-top: 0; }
+.saved-net-list { margin-top: 10px; }
+
+.pw-wrap { position: relative; display: flex; align-items: center; }
+.pw-wrap .input { padding-right: 28px; }
+.pw-eye {
+  position: absolute;
+  right: 5px;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  color: var(--ink-soft);
+  font-size: 13px;
+  line-height: 1;
+  padding: 3px;
+}
+.pw-eye:hover { color: var(--ink); }
 
 .switch-empty {
   border: 1.5px dashed var(--border-strong);
@@ -801,12 +841,75 @@ html, body {
 .kpi-sub { font-size: 11.5px; color: var(--ink-muted); }
 
 /* Switch Selector Strip */
+.switch-bar-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.switch-jump {
+  width: 210px;
+  min-width: 190px;
+  background: var(--bg-card);
+  font-weight: 600;
+}
 .switch-tabs {
   display: flex;
   gap: 8px;
   overflow-x: auto;
-  padding-bottom: 6px;
-  margin-bottom: 10px;
+  padding-bottom: 4px;
+  flex: 1;
+  min-width: 0;
+}
+
+/* Rack Faceplate PoE Budget Bar */
+.rack-poe-meter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: #101216;
+  border: 1px solid #2e3440;
+  border-radius: 5px;
+  padding: 4px 9px;
+}
+.rack-poe-label {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #fbbf24;
+  white-space: nowrap;
+}
+.rack-poe-bar {
+  width: 72px;
+  height: 6px;
+  background: #272c36;
+  border-radius: 99px;
+  overflow: hidden;
+}
+.rack-poe-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #10b981, #f59e0b);
+  border-radius: 99px;
+  transition: width 0.25s ease;
+}
+.rack-poe-fill.high { background: linear-gradient(90deg, #f59e0b, #ef4444); }
+
+/* Topology floating HUD */
+.topo-hud {
+  position: absolute;
+  left: 12px;
+  top: 12px;
+  background: rgba(22, 24, 29, 0.92);
+  color: #f3f4f6;
+  border: 1px solid #353b48;
+  border-left: 3px solid var(--accent);
+  border-radius: 6px;
+  padding: 6px 11px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  pointer-events: none;
+  z-index: 6;
+  box-shadow: var(--shadow-sm);
 }
 
 .sw-tab {
@@ -1221,7 +1324,8 @@ html, body {
 
 .table-scroll {
   overflow-x: auto;
-  max-height: 520px;
+  max-height: calc(100vh - 285px);
+  min-height: 360px;
   overflow-y: auto;
 }
 

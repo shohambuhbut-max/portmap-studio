@@ -34,7 +34,7 @@ func TestBuildExcelWorkbook(t *testing.T) {
 	defer f.Close()
 
 	sheets := f.GetSheetList()
-	wantSheets := []string{"Switch Port Map", "Overview", "ADV-SW-CORE-01", "ADV-SW-FL2", "ADV-SW-GATE", "Unmatched & Notes"}
+	wantSheets := []string{"Switch Port Map", "Overview", "SW-CORE-01", "SW-FL2", "SW-GATE", "Unmatched & Notes"}
 	if len(sheets) != len(wantSheets) {
 		t.Fatalf("expected %d sheets (%v), got %d (%v)", len(wantSheets), wantSheets, len(sheets), sheets)
 	}
@@ -58,9 +58,9 @@ func TestBuildExcelWorkbook(t *testing.T) {
 		t.Fatalf("expected >= 35 rows in Switch Port Map, got %d (err=%v)", len(rows), err)
 	}
 
-	// Verify per-switch sheet contains all 28 ports of ADV-SW-CORE-01
-	coreRows, err := f.GetRows("ADV-SW-CORE-01")
+	// Verify per-switch sheet contains all 28 ports of SW-CORE-01
+	coreRows, err := f.GetRows("SW-CORE-01")
 	if err != nil || len(coreRows) < 30 {
-		t.Fatalf("expected >= 30 rows in ADV-SW-CORE-01 sheet, got %d (err=%v)", len(coreRows), err)
+		t.Fatalf("expected >= 30 rows in SW-CORE-01 sheet, got %d (err=%v)", len(coreRows), err)
 	}
 }

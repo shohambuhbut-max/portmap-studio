@@ -65,7 +65,7 @@ const (
 func ShowSaveExcelDialog(ownerHwnd uintptr, defaultName string) (string, bool, error) {
 	return ShowSaveFileDialog(
 		ownerHwnd,
-		"Export Advice Switch Port Map",
+		"Export Switch Port Map",
 		defaultName,
 		"Excel Workbook (*.xlsx)\x00*.xlsx\x00All Files (*.*)\x00*.*\x00\x00",
 		"xlsx",

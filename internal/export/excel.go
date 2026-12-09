@@ -642,7 +642,7 @@ func joinNonEmpty(sep string, items ...string) string {
 
 func buildOverviewSheet(f *excelize.File, sheet string, s *models.ScanSummary, st *sheetStyles) {
 	_ = f.MergeCell(sheet, "A1", "M1")
-	_ = f.SetCellValue(sheet, "A1", "ADVICE PORTMAP — SWITCH & PORT INVENTORY OVERVIEW")
+	_ = f.SetCellValue(sheet, "A1", "PORTMAP STUDIO — SWITCH & PORT INVENTORY OVERVIEW")
 	_ = f.SetCellStyle(sheet, "A1", "M1", st.titleBanner)
 	_ = f.SetRowHeight(sheet, 1, 34)
 

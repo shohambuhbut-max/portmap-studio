@@ -91,6 +91,12 @@ window.AdviceTopology = (() => {
       $("topoContent").classList.remove("hidden");
       const infraCount = (tState.graph.stats?.switchNodes || 0) + (tState.graph.stats?.externalNodes || 0);
       updateBadge(infraCount);
+      const hud = $("topoHud");
+      if (hud) {
+        const st = tState.graph.stats || {};
+        hud.textContent = `${st.switchNodes || 0} Switches • ${st.externalNodes || 0} Core • ${st.switchLinks || 0} Uplinks • ${st.deviceNodes || 0} Devices`;
+        hud.classList.remove("hidden");
+      }
       computeLayout(true);
       render();
       requestAnimationFrame(fitToView);
@@ -689,7 +695,7 @@ window.AdviceTopology = (() => {
   function onCanvasMouseDown(e) {
     if (e.button !== 0) return;
     tState.panning = true;
-    tState.panStart = { x: e.clientX, y: e.clientY, tx: tState.tx, ty: tState.ty };
+    tState.panStart = { x: e.clientX, y: e.clientY, tx: tState.tx, ty: tState.ty, moved: false };
     $("topoCanvasWrap").classList.add("panning");
   }
 
@@ -705,6 +711,9 @@ window.AdviceTopology = (() => {
       return;
     }
     if (tState.panning) {
+      if (Math.hypot(e.clientX - tState.panStart.x, e.clientY - tState.panStart.y) > 4) {
+        tState.panStart.moved = true;
+      }
       tState.tx = tState.panStart.tx + (e.clientX - tState.panStart.x);
       tState.ty = tState.panStart.ty + (e.clientY - tState.panStart.y);
       render();
@@ -718,8 +727,14 @@ window.AdviceTopology = (() => {
       if (!d.moved) selectNode(d.id);
     }
     if (tState.panning) {
+      const moved = tState.panStart.moved;
       tState.panning = false;
       $("topoCanvasWrap").classList.remove("panning");
+      if (!moved && tState.selectedNodeId) {
+        tState.selectedNodeId = null;
+        $("topoInspector").classList.add("hidden");
+        render();
+      }
     }
   }
 
@@ -876,8 +891,8 @@ window.AdviceTopology = (() => {
   <rect width="100%" height="100%" fill="#f8f7f2"/>
   <rect width="100%" height="100%" fill="url(#grid)"/>
   <g transform="translate(${(-minX).toFixed(1)}, ${(-minY).toFixed(1)})">${inner}</g>
-  <rect x="14" y="12" width="350" height="28" rx="5" fill="#16181d"/>
-  <text x="24" y="30" fill="#ffffff" font-family="Segoe UI, sans-serif" font-size="12" font-weight="800">ADVICE PORTMAP — TOPOLOGY</text>
+  <rect x="14" y="12" width="365" height="28" rx="5" fill="#16181d"/>
+  <text x="24" y="30" fill="#ffffff" font-family="Segoe UI, sans-serif" font-size="12" font-weight="800">PORTMAP STUDIO — TOPOLOGY</text>
   <text x="235" y="30" fill="#9ca3af" font-family="Consolas, monospace" font-size="10">${stats.switchNodes || 0} switches • ${stamp}</text>
 </svg>`;
     return { svgText, width: w, height: h };

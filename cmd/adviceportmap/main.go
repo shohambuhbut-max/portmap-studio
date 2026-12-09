@@ -48,10 +48,10 @@ func main() {
 }
 
 func launchNativeWindow(appSrv *server.AppServer, url string, debug bool) bool {
-	// Store WebView2 cache in %LOCALAPPDATA%\AdvicePortMap so the portable .exe folder stays spotless!
-	dataDir := filepath.Join(os.TempDir(), "AdvicePortMap-WebView2")
+	// Store WebView2 cache in %LOCALAPPDATA%\PortMapStudio so the portable .exe folder stays spotless!
+	dataDir := filepath.Join(os.TempDir(), "PortMapStudio-WebView2")
 	if localApp, err := os.UserCacheDir(); err == nil && localApp != "" {
-		dataDir = filepath.Join(localApp, "AdvicePortMap", "WebView2")
+		dataDir = filepath.Join(localApp, "PortMapStudio", "WebView2")
 	}
 	_ = os.MkdirAll(dataDir, 0755)
 
@@ -60,7 +60,7 @@ func launchNativeWindow(appSrv *server.AppServer, url string, debug bool) bool {
 		AutoFocus: true,
 		DataPath:  dataDir,
 		WindowOptions: webview2.WindowOptions{
-			Title:  "Advice PortMap — Switch & Port Mapper",
+			Title:  "PortMap Studio — Switch & Network Mapper",
 			Width:  1380,
 			Height: 880,
 			IconId: 1,

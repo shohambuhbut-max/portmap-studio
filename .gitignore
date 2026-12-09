@@ -1,6 +1,8 @@
 # Built binaries & generated reports
+PortMap.exe
 AdvicePortMap.exe
 *.xlsx
+portmap-profiles.json
 advice-portmap-profiles.json
 saved-networks/
 live_test_summary.json

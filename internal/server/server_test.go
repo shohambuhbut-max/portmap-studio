@@ -33,7 +33,7 @@ func TestServerEndToEnd(t *testing.T) {
 	}
 	body, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode != 200 || !strings.Contains(string(body), "ADVICE") {
+	if resp.StatusCode != 200 || !strings.Contains(string(body), "PORTMAP") {
 		t.Fatalf("unexpected UI response: status=%d len=%d", resp.StatusCode, len(body))
 	}
 

@@ -53,7 +53,7 @@ func NewAppServer() *AppServer {
 	}
 	return &AppServer{
 		subscribers: make(map[chan models.ScanEvent]struct{}),
-		profilePath: filepath.Join(dir, "advice-portmap-profiles.json"),
+		profilePath: filepath.Join(dir, "portmap-profiles.json"),
 		networksDir: filepath.Join(dir, "saved-networks"),
 	}
 }
@@ -331,7 +331,7 @@ func (s *AppServer) handleTopologySave(w http.ResponseWriter, r *http.Request) {
 	ownerHwnd := s.ownerHwnd
 	s.mu.RUnlock()
 
-	defName := fmt.Sprintf("Advice_Topology_%s.%s", time.Now().Format("2006-01-02_1504"), ext)
+	defName := fmt.Sprintf("Network_Topology_%s.%s", time.Now().Format("2006-01-02_1504"), ext)
 	filter := "SVG Vector Graphic (*.svg)\x00*.svg\x00All Files (*.*)\x00*.*\x00\x00"
 	title := "Export Network Topology (SVG)"
 	if ext == "png" {
@@ -384,7 +384,7 @@ func (s *AppServer) handleExportSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	defName := fmt.Sprintf("Advice_Switch_Map_%s.xlsx", time.Now().Format("2006-01-02_1504"))
+	defName := fmt.Sprintf("Switch_Port_Map_%s.xlsx", time.Now().Format("2006-01-02_1504"))
 	savePath, cancelled, dlgErr := ShowSaveExcelDialog(ownerHwnd, defName)
 	if cancelled {
 		writeJSON(w, http.StatusOK, map[string]any{"cancelled": true})
@@ -430,7 +430,7 @@ func (s *AppServer) handleExportQuickSave(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	defName := fmt.Sprintf("Advice_Switch_Map_%s.xlsx", time.Now().Format("2006-01-02_1504"))
+	defName := fmt.Sprintf("Switch_Port_Map_%s.xlsx", time.Now().Format("2006-01-02_1504"))
 	savePath := defaultExportPath(defName)
 	if err := os.WriteFile(savePath, xlsxBytes, 0644); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
@@ -486,7 +486,7 @@ func (s *AppServer) handleExportDownload(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	filename := fmt.Sprintf("Advice_Switch_Map_%s.xlsx", time.Now().Format("2006-01-02_1504"))
+	filename := fmt.Sprintf("Switch_Port_Map_%s.xlsx", time.Now().Format("2006-01-02_1504"))
 	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
 	_, _ = w.Write(xlsxBytes)

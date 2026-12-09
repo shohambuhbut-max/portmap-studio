@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Advice PortMap — Switch & Port Mapper</title>
+  <title>PortMap Studio — Switch &amp; Network Mapper</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -21,8 +21,8 @@
           </svg>
         </div>
         <div class="brand-text">
-          <div class="brand-title">ADVICE <span>PORTMAP</span></div>
-          <div class="brand-sub">Switch MAC &bull; IP &bull; Excel Mapper</div>
+          <div class="brand-title">PORTMAP <span>STUDIO</span></div>
+          <div class="brand-sub">Switch MAC &bull; IP &bull; Topology &bull; Excel</div>
         </div>
       </div>
 
@@ -42,8 +42,8 @@
       </nav>
 
       <div class="topbar-actions">
-        <button class="btn btn-ghost" id="btnLoadDemo" title="Preview with 3 realistic Advice switches">
-          <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><path d="M4 3.2v9.6L12.5 8 4 3.2z"/></svg>
+        <button class="btn btn-ghost" id="btnLoadDemo" title="Preview with a realistic 3-switch demo network">
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor"><path d="M4 3.2v9.6L12.5 8 4 3.2z"/></svg>
           Demo
         </button>
         <button class="btn btn-primary" id="btnScanNow">
@@ -55,7 +55,7 @@
             <path d="M3 2.5h8l2.5 2.5v8.5a1 1 0 01-1 1h-9a1 1 0 01-1-1v-10a1 1 0 011-1z" stroke-linejoin="round"/>
             <path d="M5 2.5v4h5v-4M5 13.5v-4h6v4" stroke-linejoin="round"/>
           </svg>
-          Save Network
+          <span>Save</span>
         </button>
         <div class="export-wrap">
           <button class="btn btn-export" id="btnExportMenu">
@@ -97,17 +97,18 @@
           <!-- Left Column: Switch Inventory -->
           <div class="col-main">
             <!-- Saved Network Snapshots Library -->
-            <div class="card compact-card" id="savedNetworksCard">
-              <div class="card-head" style="margin-bottom:10px">
-                <div>
-                  <h2 class="card-title">Saved Networks <span class="tab-pill" id="savedNetCount">0</span></h2>
-                  <p class="card-sub">Open a previously scanned site instantly offline &mdash; skip re-scanning the same site.</p>
+            <div class="card saved-net-card" id="savedNetworksCard">
+              <div class="saved-net-head">
+                <div class="saved-net-title-row">
+                  <h2 class="card-title">Saved Networks</h2>
+                  <span class="tab-pill" id="savedNetCount">0</span>
+                  <span class="card-sub saved-net-hint" id="savedNetHint">&mdash; Save a scan to reopen any site offline without re-scanning.</span>
                 </div>
                 <div class="head-actions">
                   <button class="btn btn-xs btn-outline" id="btnImportNetworkFile">Import Snapshot...</button>
                 </div>
               </div>
-              <div class="saved-net-list" id="savedNetList"></div>
+              <div class="saved-net-list hidden" id="savedNetList"></div>
             </div>
 
             <!-- Shared Credentials & Profiles Bar -->
@@ -115,7 +116,7 @@
               <div class="card-head">
                 <div>
                   <h2 class="card-title">Default Credentials &amp; Profiles</h2>
-                  <p class="card-sub">Set once and apply to all Advice switches, or customize per switch below.</p>
+                  <p class="card-sub">Set once and apply to all managed switches, or customize per switch below.</p>
                 </div>
                 <div class="profile-bar">
                   <select id="profileSelect" class="input input-sm" title="Saved site profiles">
@@ -141,7 +142,10 @@
                 </div>
                 <div class="field">
                   <label>Password</label>
-                  <input id="defPass" class="input mono" type="password" placeholder="••••••••" />
+                  <div class="pw-wrap">
+                    <input id="defPass" class="input mono" type="password" placeholder="••••••••" />
+                    <button type="button" class="pw-eye" id="btnToggleDefPass" title="Show/hide password" aria-label="Toggle password visibility">&#128065;</button>
+                  </div>
                 </div>
                 <div class="field">
                   <label>SNMP Community</label>
@@ -158,12 +162,13 @@
             <div class="card switches-card">
               <div class="card-head">
                 <div>
-                  <h2 class="card-title">Advice Switches to Scan</h2>
-                  <p class="card-sub">Supports ADV-SWM / ADV-SWP managed switches and standard L2/L3 Ethernet switches.</p>
+                  <h2 class="card-title">Managed Switches to Scan</h2>
+                  <p class="card-sub">Supports standard L2/L3 PoE managed Ethernet switches via SNMP, SSH, and Telnet.</p>
                 </div>
                 <div class="head-actions">
-                  <button class="btn btn-xs btn-primary" id="btnAutoDiscover" title="Sweep selected subnets via ARP + SNMP to find Advice switches automatically">Auto-Discover</button>
-                  <button class="btn btn-xs btn-outline" id="btnBulkImport">+ Bulk Paste IPs</button>
+                  <button class="btn btn-xs btn-ghost-danger hidden" id="btnClearSwitches" title="Remove all switches from list">Clear All</button>
+                  <button class="btn btn-xs btn-primary" id="btnAutoDiscover" title="Sweep selected subnets via ARP + SNMP to find managed switches automatically">Auto-Discover</button>
+                  <button class="btn btn-xs btn-outline" id="btnBulkImport">+ Bulk Paste</button>
                   <button class="btn btn-xs btn-ink" id="btnAddSwitch">+ Add Switch</button>
                 </div>
               </div>
@@ -298,7 +303,7 @@
                 <div class="progress-fill" id="progressFill" style="width: 0%"></div>
               </div>
               <div class="telemetry-log" id="telemetryLog">
-                <div class="log-line muted">Add your Advice switches and click <strong>Scan Switches</strong>, or click <strong>Demo</strong> to explore a sample 3-switch rack.</div>
+                <div class="log-line muted">Click <strong>Auto-Discover</strong> or add switch IPs, then click <strong>Scan Switches</strong> &mdash; or click <strong>Demo</strong> to preview immediately.</div>
               </div>
             </div>
           </div>
@@ -314,7 +319,7 @@
               <span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span>
             </div>
             <h3>No Switch Data Collected Yet</h3>
-            <p>Configure your Advice switches on the Setup tab and run a scan, or launch the interactive 3-switch Demo Network to inspect the faceplate visualizer and Excel report.</p>
+            <p>Configure your managed switches on the Setup tab and run a scan, or launch the interactive 3-switch Demo Network to inspect the faceplate visualizer and Excel report.</p>
             <div class="empty-actions">
               <button class="btn btn-ink" id="btnEmptyGoSetup">Configure Switches</button>
               <button class="btn btn-primary" id="btnEmptyDemo">Launch 3-Switch Demo</button>
@@ -326,7 +331,7 @@
         <div class="results-content hidden" id="resultsContent">
           <!-- Demo Banner (if demo mode) -->
           <div class="demo-banner hidden" id="demoBanner">
-            <span><strong>DEMO PREVIEW MODE</strong> &mdash; Showing 3 simulated Advice managed switches (ADV-SWM24P4X, ADV-SWM24G4C, ADV-SWM8P2F). You can click any port and export a real Excel workbook!</span>
+            <span><strong>DEMO PREVIEW MODE</strong> &mdash; Showing 3 simulated managed PoE switches. Click any port, explore the Topology Map, or export a real Excel workbook!</span>
             <button class="btn btn-xs btn-ink" id="btnDemoToSetup">Scan Real Switches &rarr;</button>
           </div>
 
@@ -334,7 +339,7 @@
           <div class="snapshot-banner hidden" id="snapshotBanner">
             <span id="snapshotBannerText"><strong>SAVED NETWORK</strong></span>
             <div style="display:flex;gap:6px">
-              <button class="btn btn-xs btn-outline" id="btnSnapExportFile">Export .apm.json</button>
+              <button class="btn btn-xs btn-outline" id="btnSnapExportFile">Export .pmap.json</button>
               <button class="btn btn-xs btn-primary" id="btnSnapRescan">Re-Scan Live</button>
             </div>
           </div>
@@ -364,7 +369,10 @@
           </div>
 
           <!-- Switch Selector Strip -->
-          <div class="switch-tabs" id="switchTabs"></div>
+          <div class="switch-bar-wrap">
+            <select id="switchJumpSelect" class="input input-sm switch-jump hidden" title="Quick jump to any switch"></select>
+            <div class="switch-tabs" id="switchTabs"></div>
+          </div>
 
           <!-- Interactive 1U Rack Switch Faceplate Visualizer -->
           <div class="rack-unit hidden" id="rackUnit">
@@ -372,11 +380,15 @@
             <div class="rack-body">
               <div class="rack-meta">
                 <div class="rack-brand-plate">
-                  <span class="rack-vendor">ADVICE</span>
-                  <span class="rack-model" id="rackModel">ADV-SWM24P4X</span>
+                  <span class="rack-vendor" id="rackVendor">SWITCH</span>
+                  <span class="rack-model" id="rackModel">Managed Switch</span>
                   <span class="rack-proto" id="rackProto">SNMPv2c</span>
                 </div>
                 <div class="rack-specs" id="rackSpecs"></div>
+                <div class="rack-poe-meter hidden" id="rackPoeMeter">
+                  <div class="rack-poe-label" id="rackPoeLabel">0.0W / 360W</div>
+                  <div class="rack-poe-bar"><div class="rack-poe-fill" id="rackPoeFill" style="width:0%"></div></div>
+                </div>
                 <div class="rack-legend">
                   <span><i class="led led-up"></i>Access</span>
                   <span><i class="led led-poe"></i>PoE</span>
@@ -457,7 +469,7 @@
               <span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span>
             </div>
             <h3>No Topology Data Yet</h3>
-            <p>Scan your Advice switches (or launch the 3-switch Demo Network) to automatically draw the LLDP switch-to-switch and tower topology graph.</p>
+            <p>Scan your managed switches (or launch the 3-switch Demo Network) to automatically draw the LLDP switch-to-switch and tower topology graph.</p>
             <div class="empty-actions">
               <button class="btn btn-ink" id="btnTopoGoSetup">Configure Switches</button>
               <button class="btn btn-primary" id="btnTopoDemo">Launch 3-Switch Demo</button>
@@ -499,10 +511,11 @@
           <!-- Canvas + Floating Inspector -->
           <div class="topo-stage">
             <div class="topo-canvas-wrap" id="topoCanvasWrap">
+              <div class="topo-hud hidden" id="topoHud"></div>
               <svg id="topoSvg" class="topo-svg" xmlns="http://www.w3.org/2000/svg"></svg>
               <div class="topo-legend">
                 <span><i class="tleg tleg-core"></i>Core / Upstream</span>
-                <span><i class="tleg tleg-sw"></i>Advice Switch</span>
+                <span><i class="tleg tleg-sw"></i>Managed Switch</span>
                 <span><i class="tleg tleg-sfp"></i>SFP / Fiber Uplink</span>
                 <span><i class="tleg tleg-rj45"></i>Copper Uplink</span>
                 <span><i class="tleg tleg-poe"></i>PoE Device</span>
@@ -640,7 +653,7 @@
   <div class="modal-backdrop hidden" id="bulkModal">
     <div class="modal">
       <div class="modal-head">
-        <h3>Bulk Paste Advice Switches</h3>
+        <h3>Bulk Paste Managed Switches</h3>
         <button class="btn-icon" id="btnCloseBulk">&times;</button>
       </div>
       <div class="modal-body">
@@ -673,7 +686,7 @@
         </div>
       </div>
       <div class="modal-foot" style="justify-content:space-between">
-        <button class="btn btn-outline" id="btnSaveNetToFile">Save Portable File (.apm.json)...</button>
+        <button class="btn btn-outline" id="btnSaveNetToFile">Save Portable File (.pmap.json)...</button>
         <div style="display:flex;gap:8px">
           <button class="btn btn-outline" id="btnCancelSaveNet">Cancel</button>
           <button class="btn btn-primary" id="btnConfirmSaveNet">Save to Library</button>
