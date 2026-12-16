@@ -285,21 +285,39 @@ func ParseONVIFProbeMatch(senderIP, xmlBody string) (DeviceIdentity, bool) {
 	}
 	scopes := strings.Fields(m[1])
 	var (
-		hardware string
-		name     string
-		mac      string
-		isPTZ    bool
-		isNVR    bool
-		isVideo  bool
-		isAudio  bool
+		hardware   string
+		scopeModel string
+		scopeMfg   string
+		name       string
+		mac        string
+		isPTZ      bool
+		isNVR      bool
+		isVideo    bool
+		isAudio    bool
 	)
 	for _, sc := range scopes {
 		low := strings.ToLower(sc)
 		switch {
+		case strings.Contains(low, "/model/"):
+			if v := unescapeScope(afterMarker(sc, "/model/")); v != "" {
+				scopeModel = v
+			}
+		case strings.Contains(low, "/manufacturer/"):
+			if v := unescapeScope(afterMarker(sc, "/manufacturer/")); v != "" && !strings.EqualFold(v, "general") {
+				scopeMfg = v
+			}
 		case strings.Contains(low, "/hardware/"):
-			hardware = unescapeScope(afterMarker(sc, "/hardware/"))
+			if v := unescapeScope(afterMarker(sc, "/hardware/")); v != "" {
+				if hardware == "" || strings.EqualFold(hardware, "ipcamera") {
+					hardware = v
+				} else if !strings.EqualFold(v, "ipcamera") {
+					hardware = v
+				}
+			}
 		case strings.Contains(low, "/name/"):
-			name = unescapeScope(afterMarker(sc, "/name/"))
+			if v := unescapeScope(afterMarker(sc, "/name/")); v != "" {
+				name = v
+			}
 		case strings.Contains(low, "/mac/"):
 			mac = oui.NormalizeMAC(afterMarker(sc, "/mac/"))
 		case strings.Contains(low, "/type/ptz"):
@@ -313,12 +331,15 @@ func ParseONVIFProbeMatch(senderIP, xmlBody string) (DeviceIdentity, bool) {
 		}
 	}
 
-	if hardware == "" && name == "" {
+	if scopeModel == "" && hardware == "" && name == "" {
 		return DeviceIdentity{}, false
 	}
 
-	mfg := ""
-	model := strings.TrimSpace(hardware)
+	mfg := scopeMfg
+	model := strings.TrimSpace(scopeModel)
+	if model == "" {
+		model = strings.TrimSpace(hardware)
+	}
 	nameClean := strings.TrimSpace(name)
 
 	// Infer manufacturer from name/model/MAC
@@ -444,10 +465,14 @@ func probeSADPOnIface(ctx context.Context, localIP net.IP, store *Store, addARP 
 		if model == "" && mac == "" {
 			continue
 		}
+		mfg := "Hikvision"
+		if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(model)), "RPZ") {
+			mfg = "Rhodium"
+		}
 		store.Merge(DeviceIdentity{
 			IP:           ip,
 			MAC:          mac,
-			Manufacturer: "Hikvision",
+			Manufacturer: mfg,
 			Model:        model,
 			DeviceType:   classifyVideoDevice(model, model, false, false, true, false),
 			Firmware:     fw,
@@ -580,6 +605,8 @@ func ParseHTTPFingerprint(ip, serverHdr, authHdr, body string) (DeviceIdentity, 
 		return DeviceIdentity{IP: ip, Manufacturer: "Dahua", DeviceType: "IP Camera", Source: "http"}, true
 	case strings.Contains(bodyL, "uniview") || strings.Contains(bodyL, "ezstation"):
 		return DeviceIdentity{IP: ip, Manufacturer: "Uniview", DeviceType: "IP Camera", Source: "http"}, true
+	case strings.Contains(strings.ToLower(title), "routeros") || strings.Contains(bodyL, "mikrotik"):
+		return DeviceIdentity{IP: ip, Manufacturer: "MikroTik", DeviceType: "Router", Model: "RouterOS", Source: "http"}, true
 	case (strings.Contains(bodyL, "admin_time.html") && strings.Contains(bodyL, "/cgi-bin/config.cgi")) ||
 		strings.Contains(bodyL, "radar_version") || strings.Contains(bodyL, "rf_frequency.html"):
 		return DeviceIdentity{IP: ip, Manufacturer: "CRISP", Model: "CRISP Radar", DeviceType: "Radar", Source: "http"}, true

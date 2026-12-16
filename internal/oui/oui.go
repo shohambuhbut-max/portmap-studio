@@ -36,6 +36,12 @@ func Lookup(mac string) VendorInfo {
 			return info
 		}
 	}
+	// Check 32-bit vendor sub-blocks (e.g. "7C:83:34:E0" = Balter IP Cameras)
+	if len(norm) >= 11 {
+		if info, ok := subBlockDB[norm[0:11]]; ok {
+			return info
+		}
+	}
 	prefix := norm[0:8]
 	if info, ok := db[prefix]; ok {
 		return info
@@ -52,6 +58,11 @@ func Lookup(mac string) VendorInfo {
 var maSDB = map[string]VendorInfo{
 	"8C:1F:64:66:3": {"CRISP", "Radar"},
 	"7C:83:34:E0:1": {"Balter", "IP Camera"},
+}
+
+// 32-bit vendor sub-blocks (checked before 24-bit OUI).
+var subBlockDB = map[string]VendorInfo{
+	"7C:83:34:E0": {"Balter", "IP Camera"},
 }
 
 // Curated offline OUI table covering common enterprise, security camera, VoIP, AP, switch, PC & IoT vendors.
@@ -252,6 +263,8 @@ var db = map[string]VendorInfo{
 	"F0:18:98": {"Apple Inc.", "Mac / iOS"},
 
 	// Workstations / Laptops / Printers / NAS / IoT
+	"10:FF:E0": {"Gigabyte", "Client PC / Server"},
+	"D8:5E:D3": {"Gigabyte", "Client PC / Server"},
 	"28:D2:44": {"Lenovo", "Workstation"},
 	"54:EE:75": {"Lenovo", "Workstation"},
 	"68:F7:28": {"Lenovo", "Workstation"},

@@ -707,7 +707,11 @@ func applyFingerprintToDevice(d *models.ConnectedDevice, lldp *models.LLDPNeighb
 				strings.Contains(d.Vendor, "Private") ||
 				strings.Contains(d.Vendor, "Xilinx") ||
 				strings.Contains(d.Vendor, "Realtek") ||
-				strings.Contains(d.Vendor, "ADAM")) {
+				strings.Contains(d.Vendor, "ADAM") ||
+				strings.Contains(d.Vendor, "Sunell") ||
+				id.Manufacturer == "Rhodium" ||
+				id.Manufacturer == "Balter" ||
+				id.Manufacturer == "CRISP") {
 				d.Vendor = id.Manufacturer
 			}
 			if id.Model != "" && (d.Model == "" || d.Model == "ADAM-6000") {

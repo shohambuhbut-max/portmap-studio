@@ -23,6 +23,12 @@ func TestParseONVIFProbeMatch(t *testing.T) {
 	if !ok || id3.Manufacturer != "Balter" || id3.Model != "IP-T1600IRE" || id3.DeviceType != "IP Camera" {
 		t.Fatalf("unexpected Balter camera identity: %+v", id3)
 	}
+
+	rhodiumXML := `<d:ProbeMatch><d:Scopes>onvif://www.onvif.org/type/video_encoder onvif://www.onvif.org/type/ptz onvif://www.onvif.org/hardware/IPCamera onvif://www.onvif.org/hardware/V310021_11 onvif://www.onvif.org/model/RPZ8641VDL-Z37 onvif://www.onvif.org/name/ onvif://www.onvif.org/MAC/00:1C:27:28:F9:AC</d:Scopes></d:ProbeMatch>`
+	id4, ok := ParseONVIFProbeMatch("192.168.12.52", rhodiumXML)
+	if !ok || id4.Manufacturer != "Rhodium" || id4.Model != "RPZ8641VDL-Z37" || id4.DeviceType != "Cam-PTZ" || id4.MAC != "00:1C:27:28:F9:AC" {
+		t.Fatalf("unexpected Rhodium PTZ camera identity: %+v", id4)
+	}
 }
 
 func TestParseHTTPFingerprint(t *testing.T) {
