@@ -106,6 +106,7 @@
         $("switchModal").classList.add("hidden");
         $("bulkModal").classList.add("hidden");
         $("saveNetModal").classList.add("hidden");
+        $("autoLabelModal").classList.add("hidden");
         $("exportPopover").classList.add("hidden");
       }
     });
@@ -225,6 +226,32 @@
       renderPortInspector();
       renderPortTable();
     });
+
+    // Hardware Port Controls & Auto-Label
+    $("btnPcPoeRestart").addEventListener("click", () => runSelectedPortAction("poe_restart"));
+    $("btnPcPoeToggle").addEventListener("click", () => {
+      const p = getSelectedPortObj();
+      if (!p) return;
+      runSelectedPortAction(p.poeEnabled ? "poe_disable" : "poe_enable");
+    });
+    $("btnPcPortToggle").addEventListener("click", () => {
+      const p = getSelectedPortObj();
+      if (!p) return;
+      const isDown = String(p.adminStatus || "").toLowerCase() === "down";
+      runSelectedPortAction(isDown ? "port_enable" : "port_disable");
+    });
+    $("btnPcSetDesc").addEventListener("click", () => runSelectedPortAction("set_description"));
+    $("pcDescInput").addEventListener("keydown", (e) => { if (e.key === "Enter") runSelectedPortAction("set_description"); });
+    $("btnPcSetVlan").addEventListener("click", () => runSelectedPortAction("set_vlan"));
+    $("pcVlanInput").addEventListener("keydown", (e) => { if (e.key === "Enter") runSelectedPortAction("set_vlan"); });
+    $("btnPcToggleCreds").addEventListener("click", () => {
+      $("pcCredsRow").classList.toggle("hidden");
+    });
+    $("btnSaveSwitchCfg").addEventListener("click", saveActiveSwitchConfig);
+    $("btnAutoLabelPorts").addEventListener("click", openAutoLabelModal);
+    $("btnCloseAutoLabel").addEventListener("click", () => $("autoLabelModal").classList.add("hidden"));
+    $("btnCancelAutoLabel").addEventListener("click", () => $("autoLabelModal").classList.add("hidden"));
+    $("btnConfirmAutoLabel").addEventListener("click", applyAutoLabels);
 
     // Available IPs View Controls
     $("freeIpSearch").addEventListener("input", (e) => {
@@ -661,6 +688,7 @@
     $("mPass").value = sw.password || "";
     $("mEnablePass").value = sw.enablePassword || "";
     $("mCommunity").value = sw.snmpCommunity || "public";
+    $("mWriteCommunity").value = sw.snmpWriteCommunity || "";
     $("mSnmpPort").value = sw.snmpPort || "";
     $("mSshPort").value = sw.sshPort || "";
     $("mTelnetPort").value = sw.telnetPort || "";
@@ -697,6 +725,7 @@
       password: $("mPass").value,
       enablePassword: $("mEnablePass").value,
       snmpCommunity: $("mCommunity").value.trim(),
+      snmpWriteCommunity: $("mWriteCommunity").value.trim(),
       snmpPort: Number($("mSnmpPort").value) || 0,
       sshPort: Number($("mSshPort").value) || 0,
       telnetPort: Number($("mTelnetPort").value) || 0,
@@ -1309,6 +1338,296 @@
       chips += `<div class="insp-chip"><strong>No active devices on this port</strong><span>Link status: ${esc(p.operStatus)}</span></div>`;
     }
     $("inspPortBody").innerHTML = chips;
+    syncPortControlsBar(sw, p);
+  }
+
+  function getSelectedPortObj() {
+    const sw = getSelectedSwitch();
+    if (!sw || !state.selectedPortName) return null;
+    return (sw.ports || []).find((x) => x.name === state.selectedPortName) || null;
+  }
+
+  function syncPortControlsBar(sw, p) {
+    const isSfp = String(p.mediaType || "").toUpperCase() === "SFP";
+    const isAdminDown = String(p.adminStatus || "").toLowerCase() === "down";
+    const poeRestartBtn = $("btnPcPoeRestart");
+    const poeToggleBtn = $("btnPcPoeToggle");
+    const portToggleBtn = $("btnPcPortToggle");
+
+    poeRestartBtn.disabled = isSfp;
+    poeToggleBtn.disabled = isSfp;
+    poeRestartBtn.title = isSfp
+      ? "SFP / Fiber ports do not supply PoE"
+      : (p.isUplink ? "WARNING: Uplink port — power-cycle PoE" : "Power-cycle PoE on this port (Off -> wait -> On)");
+
+    poeToggleBtn.textContent = p.poeEnabled ? "PoE Off" : "PoE On";
+    poeToggleBtn.classList.toggle("btn-warn-outline", !!p.poeEnabled);
+    portToggleBtn.textContent = isAdminDown ? "Enable Port" : "Disable Port";
+    portToggleBtn.classList.toggle("btn-ghost-danger", !isAdminDown);
+
+    $("pcDescInput").value = p.description || "";
+    const vlanNum = parseInt(p.vlan, 10);
+    $("pcVlanInput").value = Number.isFinite(vlanNum) && vlanNum > 0 ? String(vlanNum) : "";
+  }
+
+  function collectWriteCreds() {
+    return {
+      snmpWriteCommunity: $("pcSnmpWrite").value.trim(),
+      username: $("pcCliUser").value.trim(),
+      password: $("pcCliPass").value,
+      saveConfig: $("pcSaveCfg").checked,
+      waitSeconds: Math.max(2, Math.min(15, Number($("pcPoeWait").value) || 4)),
+    };
+  }
+
+  function setPortControlButtonsBusy(busy, activeAction) {
+    const ids = ["btnPcPoeRestart", "btnPcPoeToggle", "btnPcPortToggle", "btnPcSetDesc", "btnPcSetVlan"];
+    ids.forEach((id) => { $(id).disabled = busy; });
+    if (busy && activeAction === "poe_restart") {
+      $("btnPcPoeRestart").textContent = "Cycling PoE...";
+    } else if (!busy) {
+      $("btnPcPoeRestart").innerHTML = "&#9889; Restart PoE";
+    }
+  }
+
+  function applyUpdatedSwitchToState(updatedSw) {
+    if (!updatedSw || !state.summary || !state.summary.switches) return;
+    const idx = state.summary.switches.findIndex((x) => x.id === updatedSw.id);
+    if (idx >= 0) {
+      state.summary.switches[idx] = updatedSw;
+    }
+    // Recompute summary activePorts
+    let act = 0;
+    state.summary.switches.forEach((s) => { act += s.activePorts || 0; });
+    state.summary.activePorts = act;
+
+    renderKPIs();
+    renderSwitchTabs();
+    renderRackVisualizer();
+    renderPortInspector();
+    renderPortTable();
+  }
+
+  async function runSelectedPortAction(action) {
+    const sw = getSelectedSwitch();
+    const p = getSelectedPortObj();
+    if (!sw || !p) return;
+
+    const creds = collectWriteCreds();
+    const payload = {
+      switchId: sw.id,
+      portNumber: p.portNumber,
+      portName: p.name,
+      ifIndex: p.ifIndex || p.portNumber,
+      action,
+      ...creds,
+    };
+
+    if (action === "set_description") {
+      payload.description = $("pcDescInput").value.trim();
+    } else if (action === "set_vlan") {
+      const v = parseInt($("pcVlanInput").value, 10);
+      if (!Number.isFinite(v) || v < 1 || v > 4094) {
+        toast("Enter a valid VLAN ID (1–4094).", "err");
+        return;
+      }
+      payload.vlan = v;
+    }
+
+    // Safety confirmations for disruptive actions (extra strong warning on uplinks!)
+    const devNote = (p.devices && p.devices[0])
+      ? ` (${p.devices[0].model || p.devices[0].deviceHint || p.devices[0].primaryIp || p.devices[0].mac})`
+      : "";
+    if (action === "poe_restart") {
+      const warn = p.isUplink ? "WARNING: This is an UPLINK port!\n\n" : "";
+      if (!confirm(`${warn}Power-cycle PoE on ${sw.name} ${p.name}${devNote}?\n\nPoE will turn OFF for ${creds.waitSeconds}s and then turn back ON.`)) return;
+    } else if (action === "poe_disable") {
+      const warn = p.isUplink ? "WARNING: This is an UPLINK port!\n\n" : "";
+      if (!confirm(`${warn}Turn OFF PoE power on ${sw.name} ${p.name}${devNote}?`)) return;
+    } else if (action === "port_disable") {
+      const warn = p.isUplink ? "WARNING: This is an UPLINK port! Disabling it may disconnect downstream switches.\n\n" : "";
+      if (!confirm(`${warn}Admin-DISABLE ${sw.name} ${p.name}${devNote}?`)) return;
+    } else if (action === "set_vlan" && p.isUplink) {
+      if (!confirm(`WARNING: ${p.name} is an UPLINK port!\n\nChange its access VLAN to ${payload.vlan}?`)) return;
+    }
+
+    setPortControlButtonsBusy(true, action);
+    try {
+      const res = await fetch("/api/port/action", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        if (/noAccess|notWritable|auth|password|Write Credentials|SNMP error/i.test(data.error || "")) {
+          $("pcCredsRow").classList.remove("hidden");
+        }
+        throw new Error(data.error || "Port action failed");
+      }
+      if (data.updatedSwitch) {
+        applyUpdatedSwitchToState(data.updatedSwitch);
+      }
+      toast(data.message || "Port action completed.", "ok");
+    } catch (err) {
+      toast(err.message, "err");
+    } finally {
+      setPortControlButtonsBusy(false, action);
+      const refreshedSw = getSelectedSwitch();
+      const refreshedP = getSelectedPortObj();
+      if (refreshedSw && refreshedP) syncPortControlsBar(refreshedSw, refreshedP);
+    }
+  }
+
+  async function saveActiveSwitchConfig() {
+    const sw = getSelectedSwitch();
+    if (!sw) return;
+    if (!confirm(`Save running configuration to startup flash on ${sw.name} (${sw.host})?`)) return;
+    const btn = $("btnSaveSwitchCfg");
+    btn.disabled = true;
+    btn.textContent = "Saving...";
+    try {
+      const creds = collectWriteCreds();
+      const res = await fetch("/api/port/action", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ switchId: sw.id, action: "save_config", ...creds }),
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        $("pcCredsRow").classList.remove("hidden");
+        throw new Error(data.error || "Save config failed");
+      }
+      toast(data.message || `Saved config on ${sw.name}.`, "ok");
+    } catch (err) {
+      toast(err.message, "err");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Save Config";
+    }
+  }
+
+  function suggestPortLabel(p) {
+    if (p.isUplink) {
+      if (p.lldp && p.lldp.systemName) return `Uplink -> ${p.lldp.systemName}`.slice(0, 64);
+      if (p.uplinkNote) return p.uplinkNote.slice(0, 64);
+      return "Uplink";
+    }
+    if (!p.devices || !p.devices.length) return "";
+    const d = p.devices[0];
+    const parts = [];
+    const vendor = cleanVendorUI(d.vendor);
+    if (d.model) {
+      if (vendor && vendor !== "Unknown" && !d.model.toLowerCase().includes(vendor.split(" ")[0].toLowerCase())) {
+        parts.push(`${vendor} ${d.model}`);
+      } else {
+        parts.push(d.model);
+      }
+    } else if (d.deviceHint) {
+      if (vendor && vendor !== "Unknown" && !d.deviceHint.toLowerCase().includes(vendor.split(" ")[0].toLowerCase())) {
+        parts.push(`${vendor} ${d.deviceHint}`);
+      } else {
+        parts.push(d.deviceHint);
+      }
+    } else if (d.hostname) {
+      parts.push(d.hostname);
+    } else if (vendor && vendor !== "Unknown") {
+      parts.push(vendor);
+    }
+    if (d.primaryIp) {
+      const last = d.primaryIp.split(".").pop();
+      if (parts.length) parts.push(`(.${last})`);
+      else parts.push(d.primaryIp);
+    }
+    return parts.join(" ").slice(0, 64);
+  }
+
+  function openAutoLabelModal() {
+    const sw = getSelectedSwitch();
+    if (!sw) return;
+    $("alTitle").textContent = `Auto-Label Ports — ${sw.name} (${sw.host})`;
+    const listEl = $("autoLabelList");
+    const rows = (sw.ports || []).filter((p) => (p.devices && p.devices.length > 0) || p.lldp);
+    if (!rows.length) {
+      toast("No connected devices or LLDP neighbors found on this switch to label.", "err");
+      return;
+    }
+    listEl.innerHTML = rows
+      .map((p) => {
+        const proposed = suggestPortLabel(p);
+        const checked = !p.isUplink && proposed ? "checked" : "";
+        const tag = p.isUplink ? `<span class="badge badge-uplink">Uplink</span>` : `<span class="badge badge-up">P${esc(p.shortLabel)}</span>`;
+        return `
+          <div class="al-row" data-pnum="${p.portNumber}" data-ifidx="${p.ifIndex || p.portNumber}" data-pname="${esc(p.name)}">
+            <input type="checkbox" class="al-chk" ${checked} />
+            <div class="al-port">${tag}</div>
+            <div class="al-cur mono" title="Current description">${esc(p.description || "—")}</div>
+            <span class="al-arrow">&rarr;</span>
+            <input type="text" class="input input-sm al-inp" maxlength="64" value="${esc(proposed)}" placeholder="Leave blank to skip" />
+          </div>`;
+      })
+      .join("");
+    const updateCount = () => {
+      const n = listEl.querySelectorAll(".al-chk:checked").length;
+      $("alCountNote").textContent = `${n} of ${rows.length} port(s) selected`;
+    };
+    listEl.querySelectorAll(".al-chk").forEach((c) => c.addEventListener("change", updateCount));
+    updateCount();
+    $("autoLabelModal").classList.remove("hidden");
+  }
+
+  async function applyAutoLabels() {
+    const sw = getSelectedSwitch();
+    if (!sw) return;
+    const items = [];
+    $("autoLabelList").querySelectorAll(".al-row").forEach((row) => {
+      if (!row.querySelector(".al-chk").checked) return;
+      const desc = row.querySelector(".al-inp").value.trim();
+      if (!desc) return;
+      items.push({
+        portNumber: Number(row.dataset.pnum),
+        ifIndex: Number(row.dataset.ifidx),
+        portName: row.dataset.pname,
+        description: desc,
+      });
+    });
+    if (!items.length) {
+      toast("Select at least one port with a label to apply.", "err");
+      return;
+    }
+
+    const btn = $("btnConfirmAutoLabel");
+    btn.disabled = true;
+    btn.textContent = `Applying (${items.length})...`;
+    try {
+      const creds = collectWriteCreds();
+      const res = await fetch("/api/port/auto-label", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          switchId: sw.id,
+          items,
+          saveConfig: $("alSaveCfg").checked,
+          snmpWriteCommunity: creds.snmpWriteCommunity,
+          username: creds.username,
+          password: creds.password,
+        }),
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        throw new Error(data.error || "Auto-label failed");
+      }
+      if (data.updatedSwitch) {
+        applyUpdatedSwitchToState(data.updatedSwitch);
+      }
+      $("autoLabelModal").classList.add("hidden");
+      toast(data.message || `Applied ${data.appliedCount} port label(s).`, "ok");
+    } catch (err) {
+      toast(err.message, "err");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Apply Labels to Switch";
+    }
   }
 
   function renderPortTable() {

@@ -394,6 +394,10 @@
                   <div class="rack-poe-label" id="rackPoeLabel">0.0W / 360W</div>
                   <div class="rack-poe-bar"><div class="rack-poe-fill" id="rackPoeFill" style="width:0%"></div></div>
                 </div>
+                <div class="rack-sw-actions">
+                  <button class="btn btn-xs btn-rack" id="btnAutoLabelPorts" title="Auto-label switch port descriptions from detected device models/names">Auto-Label Ports</button>
+                  <button class="btn btn-xs btn-rack" id="btnSaveSwitchCfg" title="Save running configuration to switch startup flash">Save Config</button>
+                </div>
                 <div class="rack-legend">
                   <span><i class="led led-up"></i>Access</span>
                   <span><i class="led led-poe"></i>PoE</span>
@@ -420,6 +424,46 @@
               <button class="btn btn-xs btn-outline" id="btnClearPortFilter">Show All Ports &times;</button>
             </div>
             <div class="inspector-body" id="inspPortBody"></div>
+
+            <!-- Hardware Port Controls Bar -->
+            <div class="port-controls-bar" id="portControlsBar">
+              <div class="pc-group">
+                <button class="btn btn-xs btn-poe-restart" id="btnPcPoeRestart" title="Power-cycle PoE on this port (Off -> 4s -> On)">&#9889; Restart PoE</button>
+                <button class="btn btn-xs btn-outline" id="btnPcPoeToggle" title="Turn PoE off or on for this port">PoE Off</button>
+                <button class="btn btn-xs btn-outline" id="btnPcPortToggle" title="Admin enable or disable this switch port">Disable Port</button>
+              </div>
+
+              <div class="pc-divider"></div>
+
+              <div class="pc-group pc-inline-form">
+                <input id="pcDescInput" class="input input-sm pc-desc-input" type="text" maxlength="64" placeholder="Port label / description..." />
+                <button class="btn btn-xs btn-ink" id="btnPcSetDesc">Set Label</button>
+              </div>
+
+              <div class="pc-group pc-inline-form">
+                <span class="pc-mini-lbl">VLAN</span>
+                <input id="pcVlanInput" class="input input-sm mono pc-vlan-input" type="number" min="1" max="4094" placeholder="1" />
+                <button class="btn btn-xs btn-outline" id="btnPcSetVlan">Set VLAN</button>
+              </div>
+
+              <div class="pc-group pc-right">
+                <label class="pc-save-chk" title="Save running-config to switch flash after applying action">
+                  <input type="checkbox" id="pcSaveCfg" />
+                  <span>Save</span>
+                </label>
+                <button class="btn btn-xs btn-ghost" id="btnPcToggleCreds" title="Configure SNMP Write Community or SSH/Telnet credentials for port control">Write Creds &#9662;</button>
+              </div>
+            </div>
+
+            <!-- Optional Write Credentials Override Drawer -->
+            <div class="pc-creds-row hidden" id="pcCredsRow">
+              <span class="pc-creds-note">Write Auth (SNMP SET &rarr; SSH/Telnet fallback):</span>
+              <input id="pcSnmpWrite" class="input input-sm mono" type="text" placeholder="SNMP Write (e.g. private)" style="width:170px" />
+              <input id="pcCliUser" class="input input-sm mono" type="text" placeholder="SSH/Telnet User (admin)" style="width:155px" />
+              <input id="pcCliPass" class="input input-sm mono" type="password" placeholder="SSH/Telnet Password" style="width:155px" />
+              <label class="pc-mini-lbl" style="margin-left:4px">PoE Wait(s)</label>
+              <input id="pcPoeWait" class="input input-sm mono" type="number" min="2" max="15" value="4" style="width:52px;text-align:center" />
+            </div>
           </div>
 
           <!-- Master Port-by-Port Table Card -->
@@ -690,13 +734,17 @@
             <input id="mEnablePass" class="input mono" type="password" placeholder="Optional" />
           </div>
         </div>
-        <div class="grid-2" id="mSnmpV2Group">
+        <div class="grid-3" id="mSnmpV2Group">
           <div class="field">
-            <label>SNMP Community String</label>
+            <label>SNMP Read Community</label>
             <input id="mCommunity" class="input mono" type="text" value="public" />
           </div>
           <div class="field">
-            <label>Custom Ports (SNMP / SSH / Telnet)</label>
+            <label>SNMP Write Comm. (opt.)</label>
+            <input id="mWriteCommunity" class="input mono" type="text" placeholder="private" />
+          </div>
+          <div class="field">
+            <label>Ports (SNMP / SSH / Tel)</label>
             <div class="grid-3">
               <input id="mSnmpPort" class="input mono" type="number" placeholder="161" />
               <input id="mSshPort" class="input mono" type="number" placeholder="22" />
@@ -788,6 +836,31 @@
           <button class="btn btn-outline" id="btnCancelSaveNet">Cancel</button>
           <button class="btn btn-primary" id="btnConfirmSaveNet">Save to Library</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Auto-Label Switch Ports Modal -->
+  <div class="modal-backdrop hidden" id="autoLabelModal">
+    <div class="modal" style="max-width:660px">
+      <div class="modal-head">
+        <h3 id="alTitle">Auto-Label Switch Ports</h3>
+        <button class="btn-icon" id="btnCloseAutoLabel">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="card-sub" style="margin-bottom:8px">Review or edit the proposed port descriptions (<code>ifAlias</code>) derived from detected cameras, radars, ADAM modules, and LLDP neighbors before writing them to the switch.</p>
+        <div class="al-list" id="autoLabelList"></div>
+        <div class="al-footer-opts">
+          <label class="chk-row" style="margin:0">
+            <input type="checkbox" id="alSaveCfg" checked />
+            <span>Save running config to switch flash after labeling</span>
+          </label>
+          <span class="card-sub" id="alCountNote"></span>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-outline" id="btnCancelAutoLabel">Cancel</button>
+        <button class="btn btn-primary" id="btnConfirmAutoLabel">Apply Labels to Switch</button>
       </div>
     </div>
   </div>

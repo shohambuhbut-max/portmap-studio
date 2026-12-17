@@ -33,9 +33,10 @@ type SwitchTarget struct {
 	Username      string       `json:"username,omitempty"`
 	Password      string       `json:"password,omitempty"`
 	EnablePass    string       `json:"enablePassword,omitempty"`
-	SNMPVersion   SNMPVersion  `json:"snmpVersion,omitempty"`
-	SNMPCommunity string       `json:"snmpCommunity,omitempty"`
-	SNMPv3User    string       `json:"snmpv3User,omitempty"`
+	SNMPVersion        SNMPVersion  `json:"snmpVersion,omitempty"`
+	SNMPCommunity      string       `json:"snmpCommunity,omitempty"`
+	SNMPWriteCommunity string       `json:"snmpWriteCommunity,omitempty"`
+	SNMPv3User         string       `json:"snmpv3User,omitempty"`
 	SNMPv3Auth    string       `json:"snmpv3Auth,omitempty"`     // MD5, SHA, SHA256
 	SNMPv3AuthKey string       `json:"snmpv3AuthKey,omitempty"`
 	SNMPv3Priv    string       `json:"snmpv3Priv,omitempty"`     // DES, AES, AES256
@@ -53,9 +54,10 @@ type RouterARPConfig struct {
 	Username      string       `json:"username,omitempty"`
 	Password      string       `json:"password,omitempty"`
 	EnablePass    string       `json:"enablePassword,omitempty"`
-	SNMPVersion   SNMPVersion  `json:"snmpVersion,omitempty"`
-	SNMPCommunity string       `json:"snmpCommunity,omitempty"`
-	SNMPv3User    string       `json:"snmpv3User,omitempty"`
+	SNMPVersion        SNMPVersion  `json:"snmpVersion,omitempty"`
+	SNMPCommunity      string       `json:"snmpCommunity,omitempty"`
+	SNMPWriteCommunity string       `json:"snmpWriteCommunity,omitempty"`
+	SNMPv3User         string       `json:"snmpv3User,omitempty"`
 	SNMPv3Auth    string       `json:"snmpv3Auth,omitempty"`
 	SNMPv3AuthKey string       `json:"snmpv3AuthKey,omitempty"`
 	SNMPv3Priv    string       `json:"snmpv3Priv,omitempty"`
@@ -289,4 +291,63 @@ type SavedNetwork struct {
 	Switches []SwitchTarget `json:"switches,omitempty"`
 	Options  *ScanOptions   `json:"options,omitempty"`
 	Summary  *ScanSummary   `json:"summary"`
+}
+
+// PortActionRequest describes a control operation on a single switch port (or switch-wide save_config).
+type PortActionRequest struct {
+	SwitchID           string `json:"switchId"`
+	PortNumber         int    `json:"portNumber"`
+	PortName           string `json:"portName,omitempty"`
+	IfIndex            int    `json:"ifIndex,omitempty"`
+	Action             string `json:"action"` // poe_restart, poe_enable, poe_disable, port_enable, port_disable, set_description, set_vlan, save_config
+	Description        string `json:"description,omitempty"`
+	VLAN               int    `json:"vlan,omitempty"`
+	WaitSeconds        int    `json:"waitSeconds,omitempty"` // PoE restart off-time in seconds (default 4)
+	SaveConfig         bool   `json:"saveConfig,omitempty"`  // Persist running-config after change
+	SNMPWriteCommunity string `json:"snmpWriteCommunity,omitempty"`
+	Username           string `json:"username,omitempty"`
+	Password           string `json:"password,omitempty"`
+	EnablePass         string `json:"enablePassword,omitempty"`
+}
+
+// PortActionResult returns the outcome of a port control action and refreshed port/switch state.
+type PortActionResult struct {
+	OK            bool          `json:"ok"`
+	Action        string        `json:"action"`
+	ProtocolUsed  string        `json:"protocolUsed,omitempty"` // SNMP, SSH, Telnet, Demo
+	Message       string        `json:"message,omitempty"`
+	Error         string        `json:"error,omitempty"`
+	UpdatedPort   *PortInfo     `json:"updatedPort,omitempty"`
+	UpdatedSwitch *SwitchResult `json:"updatedSwitch,omitempty"`
+}
+
+// BulkLabelItem specifies a desired description for one port during Auto-Label Switch Ports.
+type BulkLabelItem struct {
+	PortNumber  int    `json:"portNumber"`
+	PortName    string `json:"portName,omitempty"`
+	IfIndex     int    `json:"ifIndex,omitempty"`
+	Description string `json:"description"`
+}
+
+// BulkLabelRequest applies port descriptions across multiple ports on one switch.
+type BulkLabelRequest struct {
+	SwitchID           string          `json:"switchId"`
+	Items              []BulkLabelItem `json:"items"`
+	SaveConfig         bool            `json:"saveConfig,omitempty"`
+	SNMPWriteCommunity string          `json:"snmpWriteCommunity,omitempty"`
+	Username           string          `json:"username,omitempty"`
+	Password           string          `json:"password,omitempty"`
+	EnablePass         string          `json:"enablePassword,omitempty"`
+}
+
+// BulkLabelResult summarizes how many ports were successfully labeled.
+type BulkLabelResult struct {
+	OK            bool          `json:"ok"`
+	ProtocolUsed  string        `json:"protocolUsed,omitempty"`
+	AppliedCount  int           `json:"appliedCount"`
+	FailedCount   int           `json:"failedCount"`
+	Errors        []string      `json:"errors,omitempty"`
+	Message       string        `json:"message,omitempty"`
+	Error         string        `json:"error,omitempty"`
+	UpdatedSwitch *SwitchResult `json:"updatedSwitch,omitempty"`
 }

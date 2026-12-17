@@ -31,6 +31,7 @@ type AppServer struct {
 	mu          sync.RWMutex
 	ownerHwnd   uintptr
 	lastSummary *models.ScanSummary
+	lastTargets map[string]models.SwitchTarget
 	scanning    bool
 	cancelScan  context.CancelFunc
 	subscribers map[chan models.ScanEvent]struct{}
@@ -75,6 +76,8 @@ func (s *AppServer) Start() (string, *http.Server, error) {
 	mux.HandleFunc("/api/scan/events", s.handleScanEvents)
 	mux.HandleFunc("/api/demo", s.handleDemo)
 	mux.HandleFunc("/api/results", s.handleResults)
+	mux.HandleFunc("/api/port/action", s.handlePortAction)
+	mux.HandleFunc("/api/port/auto-label", s.handleBulkLabel)
 	mux.HandleFunc("/api/topology", s.handleTopology)
 	mux.HandleFunc("/api/topology/save", s.handleTopologySave)
 	mux.HandleFunc("/api/export/save", s.handleExportSave)
@@ -279,6 +282,7 @@ func (s *AppServer) handleStartScan(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(context.Background())
 	s.scanning = true
 	s.cancelScan = cancel
+	s.storeSwitchTargetsLocked(req.Switches)
 	s.mu.Unlock()
 
 	go func() {

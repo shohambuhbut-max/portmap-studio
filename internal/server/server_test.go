@@ -150,4 +150,73 @@ func TestServerEndToEnd(t *testing.T) {
 		t.Fatalf("DELETE /api/networks failed: err=%v", err)
 	}
 	resp.Body.Close()
+
+	// 7. Port Controls & Auto-Label in Demo Mode
+	actPayload, _ := json.Marshal(models.PortActionRequest{
+		SwitchID:    "demo-1",
+		PortNumber:  2,
+		Action:      "set_description",
+		Description: "Rhodium RPZ8641VDL-Z37",
+	})
+	resp, err = http.Post(url+"/api/port/action", "application/json", bytes.NewReader(actPayload))
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("POST /api/port/action failed: err=%v", err)
+	}
+	var actRes models.PortActionResult
+	_ = json.NewDecoder(resp.Body).Decode(&actRes)
+	resp.Body.Close()
+	if !actRes.OK || actRes.UpdatedPort == nil || actRes.UpdatedPort.Description != "Rhodium RPZ8641VDL-Z37" {
+		t.Fatalf("unexpected set_description result: %+v", actRes)
+	}
+
+	poePayload, _ := json.Marshal(models.PortActionRequest{
+		SwitchID:   "demo-1",
+		PortNumber: 2,
+		Action:     "poe_disable",
+	})
+	resp, err = http.Post(url+"/api/port/action", "application/json", bytes.NewReader(poePayload))
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("POST /api/port/action poe_disable failed: err=%v", err)
+	}
+	var poeRes models.PortActionResult
+	_ = json.NewDecoder(resp.Body).Decode(&poeRes)
+	resp.Body.Close()
+	if !poeRes.OK || poeRes.UpdatedPort == nil || poeRes.UpdatedPort.PoEEnabled || poeRes.UpdatedPort.PoEWatts != 0 {
+		t.Fatalf("unexpected poe_disable result: %+v", poeRes)
+	}
+
+	vlanPayload, _ := json.Marshal(models.PortActionRequest{
+		SwitchID:   "demo-1",
+		PortNumber: 2,
+		Action:     "set_vlan",
+		VLAN:       50,
+	})
+	resp, err = http.Post(url+"/api/port/action", "application/json", bytes.NewReader(vlanPayload))
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("POST /api/port/action set_vlan failed: err=%v", err)
+	}
+	var vlanRes models.PortActionResult
+	_ = json.NewDecoder(resp.Body).Decode(&vlanRes)
+	resp.Body.Close()
+	if !vlanRes.OK || vlanRes.UpdatedPort == nil || vlanRes.UpdatedPort.VLAN != "50" {
+		t.Fatalf("unexpected set_vlan result: %+v", vlanRes)
+	}
+
+	bulkPayload, _ := json.Marshal(models.BulkLabelRequest{
+		SwitchID: "demo-1",
+		Items: []models.BulkLabelItem{
+			{PortNumber: 3, Description: "Cam Entrance (.12)"},
+			{PortNumber: 4, Description: "Cam Bay (.13)"},
+		},
+	})
+	resp, err = http.Post(url+"/api/port/auto-label", "application/json", bytes.NewReader(bulkPayload))
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("POST /api/port/auto-label failed: err=%v", err)
+	}
+	var bulkRes models.BulkLabelResult
+	_ = json.NewDecoder(resp.Body).Decode(&bulkRes)
+	resp.Body.Close()
+	if !bulkRes.OK || bulkRes.AppliedCount != 2 {
+		t.Fatalf("unexpected auto-label result: %+v", bulkRes)
+	}
 }

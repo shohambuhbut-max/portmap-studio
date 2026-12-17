@@ -186,6 +186,7 @@ func (s *AppServer) handleNetworkLoad(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.Lock()
 	s.lastSummary = snap.Summary
+	s.storeSwitchTargetsLocked(snap.Switches)
 	s.mu.Unlock()
 
 	writeJSON(w, http.StatusOK, snap)
@@ -301,6 +302,7 @@ func (s *AppServer) handleNetworkImportFile(w http.ResponseWriter, r *http.Reque
 	_ = s.writeSavedNetwork(&snap)
 	s.mu.Lock()
 	s.lastSummary = snap.Summary
+	s.storeSwitchTargetsLocked(snap.Switches)
 	s.mu.Unlock()
 
 	writeJSON(w, http.StatusOK, map[string]any{
