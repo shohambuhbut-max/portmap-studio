@@ -51,10 +51,14 @@ func BuildExcel(summary *models.ScanSummary, opts models.ExportOptions) ([]byte,
 		return nil, err
 	}
 
+	// Build cross-switch physical port ownership index so remote devices crossing uplinks/links
+	// are never duplicated onto other switches.
+	owners := buildPhysicalOwnerMap(summary)
+
 	// Sheet 1 (Primary active sheet): Sectioned Switch Port Map
 	const mapSheet = "Switch Port Map"
 	_ = f.SetSheetName("Sheet1", mapSheet)
-	buildSectionedMapSheet(f, mapSheet, summary, opts, st)
+	buildSectionedMapSheet(f, mapSheet, summary, opts, st, owners)
 
 	// Sheet 2: Executive Overview
 	const overviewSheet = "Overview"
@@ -73,7 +77,7 @@ func BuildExcel(summary *models.ScanSummary, opts models.ExportOptions) ([]byte,
 			}
 			sName := uniqueSheetName(sw.Name, usedNames)
 			_, _ = f.NewSheet(sName)
-			buildSwitchSheet(f, sName, sw, opts, st)
+			buildSwitchSheet(f, sName, sw, opts, st, owners)
 		}
 	}
 
@@ -153,24 +157,28 @@ func createStyles(f *excelize.File) (*sheetStyles, error) {
 			Font:      &excelize.Font{Bold: true, Size: 10, Color: "14161A", Family: "Segoe UI"},
 			Fill:      excelize.Fill{Type: "pattern", Color: []string{"FBF5EF"}, Pattern: 1},
 			Border:    thinBorder,
+			NumFmt:    49, // Text (@) so numeric passwords like 00000000 preserve leading zeros
 			Alignment: &excelize.Alignment{Vertical: "center", Horizontal: "left"},
 		}),
 		switchMono: makeStyle(&excelize.Style{
 			Font:      &excelize.Font{Bold: true, Size: 10, Color: "B93B0B", Family: "Consolas"},
 			Fill:      excelize.Fill{Type: "pattern", Color: []string{"FBF5EF"}, Pattern: 1},
 			Border:    thinBorder,
+			NumFmt:    49,
 			Alignment: &excelize.Alignment{Vertical: "center", Horizontal: "left"},
 		}),
 		cell: makeStyle(&excelize.Style{
 			Font:      &excelize.Font{Size: 10, Color: "14161A", Family: "Segoe UI"},
 			Fill:      excelize.Fill{Type: "pattern", Color: []string{"FFFFFF"}, Pattern: 1},
 			Border:    thinBorder,
+			NumFmt:    49,
 			Alignment: &excelize.Alignment{Vertical: "center", Horizontal: "left"},
 		}),
 		cellAlt: makeStyle(&excelize.Style{
 			Font:      &excelize.Font{Size: 10, Color: "14161A", Family: "Segoe UI"},
 			Fill:      excelize.Fill{Type: "pattern", Color: []string{"FAF9F6"}, Pattern: 1},
 			Border:    thinBorder,
+			NumFmt:    49,
 			Alignment: &excelize.Alignment{Vertical: "center", Horizontal: "left"},
 		}),
 		cellMono: makeStyle(&excelize.Style{
@@ -253,13 +261,147 @@ var sectionHeaders = []string{
 	"Manufacturer", "Model", "MAC Address", "Speed / PoE", "Notes",
 }
 
+type macOwner struct {
+	switchID     string
+	portDevCount int
+	isUplink     bool
+}
+
+type physicalOwnerIndex struct {
+	byMAC          map[string]macOwner
+	switchBaseMACs map[string]string // normMAC -> switchID
+}
+
+func buildPhysicalOwnerMap(s *models.ScanSummary) *physicalOwnerIndex {
+	idx := &physicalOwnerIndex{
+		byMAC:          make(map[string]macOwner),
+		switchBaseMACs: make(map[string]string),
+	}
+	if s == nil {
+		return idx
+	}
+	for _, sw := range s.Switches {
+		if m := oui.NormalizeMAC(sw.BaseMAC); m != "" {
+			idx.switchBaseMACs[m] = sw.ID
+		}
+		if !sw.Success {
+			continue
+		}
+		for _, p := range sw.Ports {
+			n := len(p.Devices)
+			if n == 0 {
+				continue
+			}
+			for _, d := range p.Devices {
+				mac := oui.NormalizeMAC(d.MAC)
+				if mac == "" {
+					continue
+				}
+				cand := macOwner{switchID: sw.ID, portDevCount: n, isUplink: p.IsUplink}
+				prev, exists := idx.byMAC[mac]
+				if !exists || isBetterPhysicalOwner(cand, prev) {
+					idx.byMAC[mac] = cand
+				}
+			}
+		}
+	}
+	return idx
+}
+
+func isBetterPhysicalOwner(cand, prev macOwner) bool {
+	if !cand.isUplink && prev.isUplink {
+		return true
+	}
+	if cand.isUplink && !prev.isUplink {
+		return false
+	}
+	return cand.portDevCount < prev.portDevCount
+}
+
+func (idx *physicalOwnerIndex) isRemoteTransitDevice(switchID string, p models.PortInfo, d models.ConnectedDevice) bool {
+	if idx == nil {
+		return false
+	}
+	mac := oui.NormalizeMAC(d.MAC)
+	if mac == "" {
+		return false
+	}
+	// Never list another scanned switch's own MAC as a connected device on a link/multi-MAC port
+	if otherSw, isSw := idx.switchBaseMACs[mac]; isSw && otherSw != switchID && (p.IsUplink || len(p.Devices) > 1) {
+		return true
+	}
+	owner, ok := idx.byMAC[mac]
+	if !ok || owner.switchID == switchID {
+		return false
+	}
+	// If another switch owns this MAC on a non-uplink access port with fewer MACs (or this port is an uplink),
+	// then this sighting is remote transit traffic crossing a link, not physically connected here.
+	if p.IsUplink && !owner.isUplink {
+		return true
+	}
+	if len(p.Devices) > 1 && !owner.isUplink && owner.portDevCount < len(p.Devices) {
+		return true
+	}
+	return false
+}
+
+func classifyCredCategory(devLabel, mfgLabel, modelLabel string) string {
+	hay := strings.ToLower(devLabel + " " + mfgLabel + " " + modelLabel)
+	switch {
+	case strings.Contains(hay, "advantech") || strings.Contains(hay, "adam"):
+		return "adam"
+	case strings.Contains(hay, "radar") || strings.Contains(hay, "magos") || strings.Contains(hay, "crisp"):
+		return "radar"
+	case strings.Contains(hay, "link") || strings.Contains(hay, "ubiquiti") || strings.Contains(hay, "cambium") || strings.Contains(hay, "siklu") || strings.Contains(hay, "mikrotik"):
+		return "link"
+	case strings.Contains(hay, "client pc") || strings.Contains(hay, "server") || strings.Contains(hay, "workstation") || strings.Contains(hay, "gigabyte") || strings.Contains(hay, "dell") || strings.Contains(hay, "lenovo"):
+		return "pc"
+	case strings.Contains(hay, "cam") || strings.Contains(hay, "ptz") || strings.Contains(hay, "thermal") ||
+		strings.Contains(hay, "rhodium") || strings.Contains(hay, "hikvision") || strings.Contains(hay, "balter") ||
+		strings.Contains(hay, "uniview") || strings.Contains(hay, "raythink") || strings.Contains(hay, "dahua"):
+		return "camera"
+	default:
+		return "other"
+	}
+}
+
+func resolveCredsForRow(category, swFallbackUser string, creds models.ExportCredentials) (string, string) {
+	var cat models.CredPair
+	switch category {
+	case "switch":
+		cat = creds.Switch
+	case "camera":
+		cat = creds.Camera
+	case "adam":
+		cat = creds.ADAM
+	case "radar":
+		cat = creds.Radar
+	case "pc":
+		cat = creds.PC
+	case "link":
+		cat = creds.Link
+	}
+	user := strings.TrimSpace(cat.Username)
+	if user == "" {
+		user = strings.TrimSpace(creds.Default.Username)
+	}
+	if user == "" && category == "switch" {
+		user = nonEmpty(swFallbackUser, "admin")
+	}
+	pass := cat.Password
+	if pass == "" {
+		pass = creds.Default.Password
+	}
+	return user, pass
+}
+
 // buildSectionedMapSheet creates the main single-sheet inventory where every switch
 // has its own clearly titled section, with the Switch on Row 1 and every connected
 // device listed underneath in exact port-number order (1, 2, 3, ...).
-func buildSectionedMapSheet(f *excelize.File, sheet string, s *models.ScanSummary, opts models.ExportOptions, st *sheetStyles) {
+func buildSectionedMapSheet(f *excelize.File, sheet string, s *models.ScanSummary, opts models.ExportOptions, st *sheetStyles, owners *physicalOwnerIndex) {
 	row := 1
 	for idx, sw := range s.Switches {
-		row = writeSwitchSection(f, sheet, row, sw, opts, st)
+		row = writeSwitchSection(f, sheet, row, sw, opts, st, owners)
 		if idx < len(s.Switches)-1 {
 			_ = f.SetRowHeight(sheet, row, 14)
 			row++ // Clean blank separator row between switch sections
@@ -284,7 +426,7 @@ func buildSectionedMapSheet(f *excelize.File, sheet string, s *models.ScanSummar
 	setupLandscapePrint(f, sheet)
 }
 
-func writeSwitchSection(f *excelize.File, sheet string, row int, sw models.SwitchResult, opts models.ExportOptions, st *sheetStyles) int {
+func writeSwitchSection(f *excelize.File, sheet string, row int, sw models.SwitchResult, opts models.ExportOptions, st *sheetStyles, owners *physicalOwnerIndex) int {
 	// 1. Switch Section Title Banner (e.g. "switch-a.1 — left switch - tower A")
 	title := sw.Name
 	if strings.TrimSpace(sw.Location) != "" {
@@ -314,12 +456,13 @@ func writeSwitchSection(f *excelize.File, sheet string, row int, sw models.Switc
 		swSpeed = "FAILED"
 		swNotes = sw.Error
 	}
+	swUser, swPass := resolveCredsForRow("switch", sw.Username, opts.Credentials)
 	swVals := []string{
 		"Switch",
 		sw.Host,
 		"Switch",
-		nonEmpty(sw.Username, "admin"),
-		"", // Password intentionally blank for security / manual fill-in
+		swUser,
+		swPass,
 		mfg,
 		model,
 		sw.BaseMAC,
@@ -381,19 +524,30 @@ func writeSwitchSection(f *excelize.File, sheet string, row int, sw models.Switc
 			continue
 		}
 
-		// Collapsed Uplink row (default — keeps every switch section clean & readable!)
-		if p.IsUplink && !opts.IncludeUplinkMACs {
-			uIP, uDev, uMfg, uModel, uMAC := resolveUplinkSummary(p)
-			notes := joinNonEmpty(" | ", p.Description, lldpNote, fmt.Sprintf("%d MACs", len(p.Devices)))
-			vals := []string{portLabel, uIP, uDev, "", "", uMfg, uModel, uMAC, speedPoe, notes}
-			writeSectionRow(f, sheet, row, vals, st.cellUplink, st.cellUplinkM, true, false, st)
-			row++
-			rowIdx++
-			continue
+		// Uplink / Link Port Handling:
+		// By default (IncludeUplinks=false && IncludeUplinkMACs=false), hide uplink transit ports so each switch
+		// section ONLY lists devices physically connected to that switch (no blue remote-site clutter).
+		if p.IsUplink {
+			if !opts.IncludeUplinks && !opts.IncludeUplinkMACs {
+				continue
+			}
+			if !opts.IncludeUplinkMACs {
+				uIP, uDev, uMfg, uModel, uMAC := resolveUplinkSummary(p)
+				uUser, uPass := resolveCredsForRow(classifyCredCategory(uDev, uMfg, uModel), "", opts.Credentials)
+				notes := joinNonEmpty(" | ", p.Description, lldpNote, fmt.Sprintf("%d MACs", len(p.Devices)))
+				vals := []string{portLabel, uIP, uDev, uUser, uPass, uMfg, uModel, uMAC, speedPoe, notes}
+				writeSectionRow(f, sheet, row, vals, st.cellUplink, st.cellUplinkM, true, false, st)
+				row++
+				rowIdx++
+				continue
+			}
 		}
 
-		// Normal connected device row(s) on this port
+		// Normal connected device row(s) on this port (deduplicated against remote switches' physical access ports!)
 		for _, d := range p.Devices {
+			if owners.isRemoteTransitDevice(sw.ID, p, d) {
+				continue
+			}
 			baseSt := st.cell
 			monoSt := st.cellMono
 			if rowIdx%2 == 1 {
@@ -415,6 +569,7 @@ func writeSwitchSection(f *excelize.File, sheet string, row int, sw models.Switc
 			}
 
 			devLabel, mfgLabel, modelLabel := deriveDeviceColumns(p, d)
+			dUser, dPass := resolveCredsForRow(classifyCredCategory(devLabel, mfgLabel, modelLabel), "", opts.Credentials)
 			var noteParts []string
 			if p.Description != "" && !isGenericPortAlias(p.Description) && !strings.EqualFold(p.Description, devLabel) {
 				noteParts = append(noteParts, p.Description)
@@ -429,8 +584,8 @@ func writeSwitchSection(f *excelize.File, sheet string, row int, sw models.Switc
 				portLabel,
 				ipStr,
 				devLabel,
-				"", // Username (ready to fill)
-				"", // Password (ready to fill)
+				dUser,
+				dPass,
 				mfgLabel,
 				modelLabel,
 				d.MAC,
@@ -769,10 +924,10 @@ func buildOverviewSheet(f *excelize.File, sheet string, s *models.ScanSummary, s
 	setupLandscapePrint(f, sheet)
 }
 
-func buildSwitchSheet(f *excelize.File, sheet string, sw models.SwitchResult, opts models.ExportOptions, st *sheetStyles) {
+func buildSwitchSheet(f *excelize.File, sheet string, sw models.SwitchResult, opts models.ExportOptions, st *sheetStyles, owners *physicalOwnerIndex) {
 	swOpts := opts
 	swOpts.IncludeEmptyPorts = true // Individual switch tab acts as a complete 1..N patch-panel map
-	writeSwitchSection(f, sheet, 1, sw, swOpts, st)
+	writeSwitchSection(f, sheet, 1, sw, swOpts, st, owners)
 
 	widths := map[string]float64{
 		"A": 12, "B": 16, "C": 26, "D": 13, "E": 13,

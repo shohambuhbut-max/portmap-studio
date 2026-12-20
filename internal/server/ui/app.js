@@ -155,6 +155,18 @@
       $("exportPopover").classList.add("hidden");
       loadDemoData();
     });
+    $("btnExpCatToggle").addEventListener("click", () => {
+      $("expCatGrid").classList.toggle("hidden");
+    });
+    $("btnExpClearCreds").addEventListener("click", () => {
+      EXP_CRED_IDS.forEach((id) => { $(id).value = ""; });
+      try { localStorage.removeItem(EXP_CRED_STORAGE_KEY); } catch (_) {}
+      toast("Cleared Excel auto-fill credentials.", "ok");
+    });
+    loadSavedExportCreds();
+    EXP_CRED_IDS.forEach((id) => {
+      $(id).addEventListener("input", persistExportCreds);
+    });
 
     // Defaults & Switches
     $("btnApplyDefaults").addEventListener("click", applyDefaultsToAll);
@@ -2180,6 +2192,48 @@
   }
 
   // ==================== EXCEL EXPORT ====================
+  const EXP_CRED_STORAGE_KEY = "portmap_export_creds_v1";
+  const EXP_CRED_IDS = [
+    "expDefUser", "expDefPass",
+    "expSwUser", "expSwPass",
+    "expCamUser", "expCamPass",
+    "expAdamUser", "expAdamPass",
+    "expRadarUser", "expRadarPass",
+    "expLinkUser", "expLinkPass",
+    "expPcUser", "expPcPass",
+  ];
+
+  function collectExportCredentials() {
+    return {
+      default: { username: $("expDefUser").value.trim(), password: $("expDefPass").value },
+      switch:  { username: $("expSwUser").value.trim(), password: $("expSwPass").value },
+      camera:  { username: $("expCamUser").value.trim(), password: $("expCamPass").value },
+      adam:    { username: $("expAdamUser").value.trim(), password: $("expAdamPass").value },
+      radar:   { username: $("expRadarUser").value.trim(), password: $("expRadarPass").value },
+      link:    { username: $("expLinkUser").value.trim(), password: $("expLinkPass").value },
+      pc:      { username: $("expPcUser").value.trim(), password: $("expPcPass").value },
+    };
+  }
+
+  function persistExportCreds() {
+    try {
+      const obj = {};
+      EXP_CRED_IDS.forEach((id) => { obj[id] = $(id).value; });
+      localStorage.setItem(EXP_CRED_STORAGE_KEY, JSON.stringify(obj));
+    } catch (_) {}
+  }
+
+  function loadSavedExportCreds() {
+    try {
+      const raw = localStorage.getItem(EXP_CRED_STORAGE_KEY);
+      if (!raw) return;
+      const obj = JSON.parse(raw);
+      EXP_CRED_IDS.forEach((id) => {
+        if (obj[id] !== undefined) $(id).value = obj[id];
+      });
+    } catch (_) {}
+  }
+
   async function exportExcel(quickDesktop = false) {
     $("exportPopover").classList.add("hidden");
     if (!state.summary) {
@@ -2189,9 +2243,11 @@
     const opts = {
       perSwitchSheets: $("expPerSwitch").checked,
       includeEmptyPorts: $("expEmptyPorts").checked,
-      includeUplinkMacs: $("expUplinkMacs").checked,
+      includeUplinks: $("expUplinks").checked,
+      includeUplinkMacs: false,
       includeAvailableIps: $("expAvailableIps").checked,
       includeDiagnostics: $("expDiagnostics").checked,
+      credentials: collectExportCredentials(),
     };
 
     const btn = $("btnExportMenu");

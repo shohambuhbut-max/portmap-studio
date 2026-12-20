@@ -72,10 +72,58 @@
             <div id="exportReadyPane">
               <div class="popover-title">Excel Export Options (.xlsx)</div>
               <label class="chk-row"><input type="checkbox" id="expEmptyPorts" /> <span>Include empty/unused ports in each section</span></label>
-              <label class="chk-row"><input type="checkbox" id="expUplinkMacs" /> <span>Expand all MACs on Uplink/Trunk ports</span></label>
+              <label class="chk-row"><input type="checkbox" id="expUplinks" /> <span>Include Uplink / Link summary rows</span></label>
               <label class="chk-row"><input type="checkbox" id="expPerSwitch" /> <span>Also add separate tab per switch</span></label>
               <label class="chk-row"><input type="checkbox" id="expAvailableIps" checked /> <span>Include Available / Empty IPs tab</span></label>
               <label class="chk-row"><input type="checkbox" id="expDiagnostics" checked /> <span>Include Unmatched MACs &amp; Notes tab</span></label>
+
+              <div class="exp-creds-box">
+                <div class="exp-creds-head">
+                  <span>Auto-Fill Username &amp; Password</span>
+                  <div style="display:flex;gap:8px;align-items:center">
+                    <button type="button" class="exp-link-btn" id="btnExpCatToggle">By Device Type &#9662;</button>
+                    <button type="button" class="exp-link-btn muted" id="btnExpClearCreds" title="Clear saved export credentials">Clear</button>
+                  </div>
+                </div>
+                <div class="exp-cred-row">
+                  <span class="exp-cred-lbl">Default</span>
+                  <input id="expDefUser" class="input input-sm mono" type="text" placeholder="admin" />
+                  <input id="expDefPass" class="input input-sm mono" type="text" placeholder="Password" />
+                </div>
+                <div class="exp-cat-grid hidden" id="expCatGrid">
+                  <div class="exp-cred-row">
+                    <span class="exp-cred-lbl">Switch</span>
+                    <input id="expSwUser" class="input input-sm mono" type="text" placeholder="admin" />
+                    <input id="expSwPass" class="input input-sm mono" type="text" placeholder="Password" />
+                  </div>
+                  <div class="exp-cred-row">
+                    <span class="exp-cred-lbl">Camera</span>
+                    <input id="expCamUser" class="input input-sm mono" type="text" placeholder="admin" />
+                    <input id="expCamPass" class="input input-sm mono" type="text" placeholder="Password" />
+                  </div>
+                  <div class="exp-cred-row">
+                    <span class="exp-cred-lbl">ADAM</span>
+                    <input id="expAdamUser" class="input input-sm mono" type="text" placeholder="admin" />
+                    <input id="expAdamPass" class="input input-sm mono" type="text" placeholder="00000000" />
+                  </div>
+                  <div class="exp-cred-row">
+                    <span class="exp-cred-lbl">Radar</span>
+                    <input id="expRadarUser" class="input input-sm mono" type="text" placeholder="admin" />
+                    <input id="expRadarPass" class="input input-sm mono" type="text" placeholder="Password" />
+                  </div>
+                  <div class="exp-cred-row">
+                    <span class="exp-cred-lbl">Link</span>
+                    <input id="expLinkUser" class="input input-sm mono" type="text" placeholder="admin" />
+                    <input id="expLinkPass" class="input input-sm mono" type="text" placeholder="Password" />
+                  </div>
+                  <div class="exp-cred-row">
+                    <span class="exp-cred-lbl">PC / Srv</span>
+                    <input id="expPcUser" class="input input-sm mono" type="text" placeholder="admin" />
+                    <input id="expPcPass" class="input input-sm mono" type="text" placeholder="Password" />
+                  </div>
+                </div>
+              </div>
+
               <div class="popover-actions" style="display:flex;flex-direction:column;gap:7px">
                 <button class="btn btn-export btn-full" id="btnDoExportSave">Save As Excel (.xlsx)...</button>
                 <button class="btn btn-outline btn-full" id="btnDoExportQuick">Quick Save to Desktop</button>

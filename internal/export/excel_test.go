@@ -71,3 +71,94 @@ func TestBuildExcelWorkbook(t *testing.T) {
 		t.Fatalf("expected >= 200 rows in Available IPs sheet, got %d (err=%v)", len(availRows), err)
 	}
 }
+
+func TestExcelNoRemoteLinkDuplicationAndCredAutofill(t *testing.T) {
+	summary := &models.ScanSummary{
+		Switches: []models.SwitchResult{
+			{
+				ID: "sw-1", Name: "Pole 1", Host: "172.17.7.231", BaseMAC: "54:A4:93:00:00:01", Success: true,
+				Ports: []models.PortInfo{
+					{
+						PortNumber: 1, ShortLabel: "1", OperStatus: "Up", SpeedLabel: "1G",
+						Devices: []models.ConnectedDevice{
+							{MAC: "74:FE:48:00:00:01", Vendor: "Advantech (ADAM)", Model: "ADAM-6060", PrimaryIP: "172.17.10.62", IPs: []string{"172.17.10.62"}},
+						},
+					},
+					{
+						// Wireless link port seeing Switch 2 + Switch 2's Rhodium camera (only 2 MACs, even below uplink threshold!)
+						PortNumber: 8, ShortLabel: "8", OperStatus: "Up", SpeedLabel: "1G", IsUplink: false,
+						Devices: []models.ConnectedDevice{
+							{MAC: "54:A4:93:00:00:02", Vendor: "Advice Electronics", PrimaryIP: "172.17.7.232", IPs: []string{"172.17.7.232"}},
+							{MAC: "00:1C:27:00:00:02", Vendor: "Rhodium", Model: "RPZ8641VDL-Z37", DeviceHint: "Cam-PTZ", PrimaryIP: "172.17.10.31", IPs: []string{"172.17.10.31"}},
+						},
+					},
+				},
+			},
+			{
+				ID: "sw-2", Name: "Pole 2", Host: "172.17.7.232", BaseMAC: "54:A4:93:00:00:02", Success: true,
+				Ports: []models.PortInfo{
+					{
+						PortNumber: 2, ShortLabel: "2", OperStatus: "Up", SpeedLabel: "1G",
+						Devices: []models.ConnectedDevice{
+							{MAC: "00:1C:27:00:00:02", Vendor: "Rhodium", Model: "RPZ8641VDL-Z37", DeviceHint: "Cam-PTZ", PrimaryIP: "172.17.10.31", IPs: []string{"172.17.10.31"}},
+						},
+					},
+					{
+						PortNumber: 8, ShortLabel: "8", OperStatus: "Up", SpeedLabel: "1G", IsUplink: true,
+						Devices: []models.ConnectedDevice{
+							{MAC: "54:A4:93:00:00:01", Vendor: "Advice Electronics", PrimaryIP: "172.17.7.231", IPs: []string{"172.17.7.231"}},
+							{MAC: "74:FE:48:00:00:01", Vendor: "Advantech (ADAM)", Model: "ADAM-6060", PrimaryIP: "172.17.10.62", IPs: []string{"172.17.10.62"}},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	opts := models.ExportOptions{
+		IncludeUplinks:    false,
+		IncludeUplinkMACs: false,
+		Credentials: models.ExportCredentials{
+			Default: models.CredPair{Username: "admin", Password: "DefaultPass"},
+			ADAM:    models.CredPair{Username: "admin", Password: "00000000"},
+			Camera:  models.CredPair{Username: "admin", Password: "CamPass!"},
+		},
+	}
+
+	raw, err := BuildExcel(summary, opts)
+	if err != nil {
+		t.Fatalf("BuildExcel failed: %v", err)
+	}
+	f, err := excelize.OpenReader(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("reopen xlsx: %v", err)
+	}
+	defer f.Close()
+
+	rows, _ := f.GetRows("Switch Port Map")
+	countADAM := 0
+	countCam := 0
+	for _, r := range rows {
+		if len(r) < 5 {
+			continue
+		}
+		if r[1] == "172.17.10.62" {
+			countADAM++
+			if r[3] != "admin" || r[4] != "00000000" {
+				t.Fatalf("expected ADAM creds admin/00000000, got %q/%q", r[3], r[4])
+			}
+		}
+		if r[1] == "172.17.10.31" {
+			countCam++
+			if r[3] != "admin" || r[4] != "CamPass!" {
+				t.Fatalf("expected Camera creds admin/CamPass!, got %q/%q", r[3], r[4])
+			}
+		}
+	}
+	if countADAM != 1 {
+		t.Fatalf("expected ADAM 172.17.10.62 to appear exactly once (not duplicated across link), got %d", countADAM)
+	}
+	if countCam != 1 {
+		t.Fatalf("expected Camera 172.17.10.31 to appear exactly once (not duplicated across link), got %d", countCam)
+	}
+}

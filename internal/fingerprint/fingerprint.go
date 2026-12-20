@@ -351,7 +351,7 @@ func ParseONVIFProbeMatch(senderIP, xmlBody string) (DeviceIdentity, bool) {
 		mfg = "Dahua"
 	case strings.Contains(combinedUpper, "AXIS"):
 		mfg = "Axis"
-	case strings.Contains(combinedUpper, "UNIVIEW") || strings.HasPrefix(strings.ToUpper(model), "IPC") && strings.Contains(combinedUpper, "UNV"):
+	case strings.Contains(combinedUpper, "UNIVIEW") || strings.HasPrefix(strings.ToUpper(model), "TIC") || (strings.HasPrefix(strings.ToUpper(model), "IPC") && strings.Contains(combinedUpper, "UNV")):
 		mfg = "Uniview"
 	case strings.Contains(combinedUpper, "HANWHA") || strings.Contains(combinedUpper, "WISENET") || strings.HasPrefix(strings.ToUpper(model), "XNO-") || strings.HasPrefix(strings.ToUpper(model), "QNO-"):
 		mfg = "Hanwha / Wisenet"
@@ -363,7 +363,7 @@ func ParseONVIFProbeMatch(senderIP, xmlBody string) (DeviceIdentity, bool) {
 		mfg = "Provision-ISR"
 	case strings.Contains(combinedUpper, "RHODIUM") || strings.HasPrefix(strings.ToUpper(model), "RPZ"):
 		mfg = "Rhodium"
-	case strings.Contains(combinedUpper, "RAYTHINK"):
+	case strings.Contains(combinedUpper, "RAYTHINK") || strings.HasPrefix(strings.ToUpper(model), "PC464"):
 		mfg = "Raythink"
 	case strings.Contains(combinedUpper, "SII-OP") || strings.Contains(combinedUpper, "OPGAL"):
 		mfg = "Opgal"

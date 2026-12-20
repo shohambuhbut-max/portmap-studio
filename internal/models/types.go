@@ -255,13 +255,33 @@ type LocalSubnetInfo struct {
 	HostCount     int    `json:"hostCount"`
 }
 
+// CredPair holds an optional username/password pair for Excel auto-fill.
+type CredPair struct {
+	Username string `json:"username,omitempty"`
+	Password string `json:"password,omitempty"`
+}
+
+// ExportCredentials lets users auto-fill Username and Password columns in Excel exports
+// globally (Default) and/or per device category (Switch, Camera, ADAM, Radar, PC, Link).
+type ExportCredentials struct {
+	Default CredPair `json:"default,omitempty"`
+	Switch  CredPair `json:"switch,omitempty"`
+	Camera  CredPair `json:"camera,omitempty"`
+	ADAM    CredPair `json:"adam,omitempty"`
+	Radar   CredPair `json:"radar,omitempty"`
+	PC      CredPair `json:"pc,omitempty"`
+	Link    CredPair `json:"link,omitempty"`
+}
+
 // ExportOptions customizes the exported Excel workbook.
 type ExportOptions struct {
-	IncludeEmptyPorts   bool `json:"includeEmptyPorts"`
-	IncludeUplinkMACs   bool `json:"includeUplinkMacs"`
-	PerSwitchSheets     bool `json:"perSwitchSheets"`
-	IncludeDiagnostics  bool `json:"includeDiagnostics"`
-	IncludeAvailableIPs bool `json:"includeAvailableIps"`
+	IncludeEmptyPorts   bool              `json:"includeEmptyPorts"`
+	IncludeUplinks      bool              `json:"includeUplinks"`      // Include uplink/trunk summary rows (default false for physical-only tables)
+	IncludeUplinkMACs   bool              `json:"includeUplinkMacs"`   // Expand remaining non-duplicate MACs on uplink ports
+	PerSwitchSheets     bool              `json:"perSwitchSheets"`
+	IncludeDiagnostics  bool              `json:"includeDiagnostics"`
+	IncludeAvailableIPs bool              `json:"includeAvailableIps"`
+	Credentials         ExportCredentials `json:"credentials,omitempty"`
 }
 
 // SavedProfile lets users save & reload switch inventories.

@@ -123,6 +123,7 @@ var db = map[string]VendorInfo{
 	"00:02:D1": {"Vivotek", "IP Camera"},
 	"00:13:E2": {"GeoVision", "IP Camera"},
 	"00:1C:27": {"Provision-ISR / Sunell", "IP Camera"},
+	"BC:74:D7": {"Raythink", "Thermal / IP Camera"},
 	"20:0D:B0": {"Shenzhen TVT / Provision-ISR", "IP Camera"},
 	"00:18:AE": {"TVT Digital", "IP Camera"},
 	"6C:F1:7E": {"Hanwha / Wisenet", "IP Camera"},
