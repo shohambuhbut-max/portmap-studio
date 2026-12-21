@@ -109,8 +109,8 @@ func mergeIdentity(cur, incoming DeviceIdentity) DeviceIdentity {
 	if incoming.DeviceType != "" && (cur.DeviceType == "" || cur.DeviceType == "IP Camera" && incoming.DeviceType != "IP Camera") {
 		cur.DeviceType = incoming.DeviceType
 	}
-	if cur.FriendlyName == "" && incoming.FriendlyName != "" {
-		cur.FriendlyName = incoming.FriendlyName
+	if cur.FriendlyName == "" && cleanGenericWord(incoming.FriendlyName) != "" {
+		cur.FriendlyName = cleanGenericWord(incoming.FriendlyName)
 	}
 	if cur.Firmware == "" && incoming.Firmware != "" {
 		cur.Firmware = incoming.Firmware
@@ -123,8 +123,9 @@ func mergeIdentity(cur, incoming DeviceIdentity) DeviceIdentity {
 	return cur
 }
 
-// DiscoverMulticast runs fast, zero-credential LAN multicast discovery (ONVIF WS-Discovery + Hikvision SADP)
-// across all active local IPv4 interfaces. Also returns any discovered IP-MAC pairs for ARP enrichment!
+// DiscoverMulticast runs fast, zero-credential LAN discovery (ONVIF, SADP, Ubiquiti UDP 10001,
+// MikroTik MNDP UDP 5678, and SSDP/UPnP UDP 1900) in parallel across all active local IPv4 interfaces.
+// Also returns any discovered IP-MAC pairs for ARP enrichment!
 func DiscoverMulticast(ctx context.Context, store *Store) (discovered int, arpPairs []models.ARPEntry) {
 	localIPs := activeLocalIPv4s()
 	if len(localIPs) == 0 {
@@ -151,7 +152,7 @@ func DiscoverMulticast(ctx context.Context, store *Store) (discovered int, arpPa
 	}
 
 	for _, lip := range localIPs {
-		wg.Add(2)
+		wg.Add(5)
 		go func(ip net.IP) {
 			defer wg.Done()
 			probeONVIFOnIface(ctx, ip, store, addARP)
@@ -160,15 +161,36 @@ func DiscoverMulticast(ctx context.Context, store *Store) (discovered int, arpPa
 			defer wg.Done()
 			probeSADPOnIface(ctx, ip, store, addARP)
 		}(lip)
+		go func(ip net.IP) {
+			defer wg.Done()
+			probeUbiquitiOnIface(ctx, ip, store, addARP)
+		}(lip)
+		go func(ip net.IP) {
+			defer wg.Done()
+			probeMNDPOnIface(ctx, ip, store, addARP)
+		}(lip)
+		go func(ip net.IP) {
+			defer wg.Done()
+			probeSSDPOnIface(ctx, ip, store)
+		}(lip)
 	}
 	wg.Wait()
 	return store.Count(), arpPairs
 }
 
-// ProbeHosts fingerprints a list of matched device IPs in parallel (HTTP banners, ADAM-6000 applet model,
-// Axis/Fanvil/Hikvision/Dahua/Ubiquiti/Printer headers, SNMP sysDescr) for any IP that doesn't already have an exact model.
+// ProbeHosts fingerprints a list of matched device IPs in parallel using:
+//   - NetBIOS (UDP 137) & mDNS reverse PTR (UDP 5353) for computer/device names without DNS
+//   - Unicast ONVIF (UDP 3702) & Ubiquiti (UDP 10001) for routed/IGMP-filtered networks
+//   - HTTP & HTTPS banners + TLS certificate CN/Org inspection
+//   - SNMP sysDescr + sysName + entPhysicalModelName
+//   - RTSP OPTIONS banner (TCP 554) & Windows RDP/SMB (3389/445) role detection
 func ProbeHosts(ctx context.Context, ips []string, store *Store) int {
-	var targets []string
+	type probeTarget struct {
+		ip        string
+		needModel bool
+		needName  bool
+	}
+	var targets []probeTarget
 	seen := make(map[string]bool)
 	for _, ip := range ips {
 		ip = strings.TrimSpace(ip)
@@ -176,18 +198,20 @@ func ProbeHosts(ctx context.Context, ips []string, store *Store) int {
 			continue
 		}
 		seen[ip] = true
-		// Skip HTTP probing if ONVIF/SADP already gave us an exact hardware model + device type
-		if existing, ok := store.Lookup(ip, ""); ok && existing.Model != "" && existing.DeviceType != "" {
+		existing, ok := store.Lookup(ip, "")
+		needModel := !ok || existing.Model == "" || existing.DeviceType == ""
+		needName := !ok || existing.FriendlyName == ""
+		if !needModel && !needName {
 			continue
 		}
-		targets = append(targets, ip)
+		targets = append(targets, probeTarget{ip: ip, needModel: needModel, needName: needName})
 	}
 	if len(targets) == 0 {
 		return 0
 	}
 
 	client := &http.Client{
-		Timeout: 1400 * time.Millisecond,
+		Timeout: 1300 * time.Millisecond,
 		Transport: &http.Transport{
 			TLSClientConfig:     &tls.Config{InsecureSkipVerify: true},
 			DisableKeepAlives:   true,
@@ -195,9 +219,9 @@ func ProbeHosts(ctx context.Context, ips []string, store *Store) int {
 		},
 	}
 
-	jobs := make(chan string, len(targets))
-	for _, ip := range targets {
-		jobs <- ip
+	jobs := make(chan probeTarget, len(targets))
+	for _, t := range targets {
+		jobs <- t
 	}
 	close(jobs)
 
@@ -215,11 +239,11 @@ func ProbeHosts(ctx context.Context, ips []string, store *Store) int {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for ip := range jobs {
+			for t := range jobs {
 				if ctx.Err() != nil {
 					return
 				}
-				if id, ok := probeSingleHost(ctx, client, ip); ok {
+				if id, ok := probeSingleHost(ctx, client, t.ip, t.needModel, t.needName); ok {
 					store.Merge(id)
 					mu.Lock()
 					found++
@@ -493,8 +517,55 @@ var (
 	realmRe     = regexp.MustCompile(`(?i)realm="([^"]+)"`)
 )
 
-func probeSingleHost(ctx context.Context, client *http.Client, ip string) (DeviceIdentity, bool) {
-	// 1. HTTP GET / (fast, unauthenticated)
+func probeSingleHost(ctx context.Context, client *http.Client, ip string, needModel, needName bool) (DeviceIdentity, bool) {
+	var merged DeviceIdentity
+	var anyFound bool
+	add := func(id DeviceIdentity) {
+		merged = mergeIdentity(merged, id)
+		anyFound = true
+	}
+
+	// 1. Fast zero-DNS name resolution: NetBIOS (UDP 137) + unicast mDNS PTR (UDP 5353)
+	if needName {
+		if nbName, _ := probeNetBIOSName(ctx, ip); nbName != "" {
+			devType := ClassifyHostByName(nbName)
+			if devType == "" {
+				devType = "Windows PC / Server"
+			}
+			add(DeviceIdentity{
+				IP:           ip,
+				FriendlyName: nbName,
+				DeviceType:   devType,
+				Source:       "netbios",
+			})
+		} else if mdnsName := probeMDNSName(ctx, ip); mdnsName != "" {
+			add(DeviceIdentity{
+				IP:           ip,
+				FriendlyName: mdnsName,
+				DeviceType:   ClassifyHostByName(mdnsName),
+				Source:       "mdns",
+			})
+		}
+	}
+
+	if !needModel {
+		return merged, anyFound
+	}
+
+	// 2. Unicast ONVIF & Ubiquiti (catches cameras/bridges across routed VLANs or IGMP-snooped switches)
+	if id, ok := probeONVIFUnicast(ctx, ip); ok {
+		add(id)
+		if merged.Model != "" && merged.DeviceType != "" {
+			return merged, true
+		}
+	}
+	if id, ok := probeUbiquitiUnicast(ctx, ip); ok {
+		add(id)
+		return merged, true
+	}
+
+	// 3. HTTP GET / (fast, unauthenticated)
+	gotHTTP := false
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+ip+"/", nil)
 	if err == nil {
 		resp, err := client.Do(req)
@@ -504,18 +575,66 @@ func probeSingleHost(ctx context.Context, client *http.Client, ip string) (Devic
 			body := string(bodyBytes)
 			srv := resp.Header.Get("Server")
 			auth := resp.Header.Get("WWW-Authenticate")
+			if resp.TLS != nil && len(resp.TLS.PeerCertificates) > 0 {
+				if tlsID, ok := ParseTLSCertificate(ip, resp.TLS.PeerCertificates[0]); ok {
+					add(tlsID)
+				}
+			}
 			if id, ok := ParseHTTPFingerprint(ip, srv, auth, body); ok {
-				return id, true
+				add(id)
+				gotHTTP = true
 			}
 		}
 	}
 
-	// 2. Quick SNMP sysDescr fallback (catches printers, UPS, ADAM, switches with HTTP disabled)
-	if sd := quickSNMPSysDescr(ctx, ip); sd != "" {
-		return parseSNMPDeviceDescr(ip, sd), true
+	// 4. HTTPS GET / + TLS certificate inspection (when HTTP failed or gave no model/brand)
+	if !gotHTTP || (merged.Manufacturer == "" && merged.Model == "") {
+		if hreq, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+ip+"/", nil); err == nil {
+			if resp, err := client.Do(hreq); err == nil {
+				bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+				resp.Body.Close()
+				if resp.TLS != nil && len(resp.TLS.PeerCertificates) > 0 {
+					if tlsID, ok := ParseTLSCertificate(ip, resp.TLS.PeerCertificates[0]); ok {
+						add(tlsID)
+					}
+				}
+				if id, ok := ParseHTTPFingerprint(ip, resp.Header.Get("Server"), resp.Header.Get("WWW-Authenticate"), string(bodyBytes)); ok {
+					add(id)
+				}
+			}
+		}
 	}
 
-	return DeviceIdentity{}, false
+	// 5. SNMP sysDescr + sysName + entPhysicalModelName (catches switches, routers, printers, UPS, NAS, ADAM)
+	if merged.Model == "" || merged.FriendlyName == "" {
+		if snmpID, ok := probeSNMPIdentity(ctx, ip); ok {
+			add(snmpID)
+		}
+	}
+
+	// 6. RTSP OPTIONS banner (TCP 554) for cameras/NVRs with HTTP disabled
+	if merged.Model == "" && merged.DeviceType == "" {
+		if rtspID, ok := probeRTSP(ctx, ip); ok {
+			add(rtspID)
+		}
+	}
+
+	// 7. Windows PC / Server TCP heuristic (RDP 3389 / SMB 445) if still unclassified
+	if merged.DeviceType == "" && merged.Model == "" {
+		if probeTCPPortOpen(ctx, ip, 3389, 250*time.Millisecond) || probeTCPPortOpen(ctx, ip, 445, 250*time.Millisecond) {
+			role := ClassifyHostByName(merged.FriendlyName)
+			if role == "" {
+				role = "Windows PC / Server"
+			}
+			add(DeviceIdentity{
+				IP:         ip,
+				DeviceType: role,
+				Source:     "tcp",
+			})
+		}
+	}
+
+	return merged, anyFound
 }
 
 // ParseHTTPFingerprint identifies exact device models & types from unauthenticated HTTP headers & HTML body.
@@ -607,6 +726,28 @@ func ParseHTTPFingerprint(ip, serverHdr, authHdr, body string) (DeviceIdentity, 
 		return DeviceIdentity{IP: ip, Manufacturer: "Uniview", DeviceType: "IP Camera", Source: "http"}, true
 	case strings.Contains(strings.ToLower(title), "routeros") || strings.Contains(bodyL, "mikrotik"):
 		return DeviceIdentity{IP: ip, Manufacturer: "MikroTik", DeviceType: "Router", Model: "RouterOS", Source: "http"}, true
+	case strings.Contains(bodyL, "nelly") || strings.Contains(strings.ToLower(title), "nelly"):
+		return DeviceIdentity{IP: ip, Manufacturer: "Nellysis", DeviceType: "Nellysis", Model: cleanGenericWord(title), Source: "http"}, true
+	case strings.Contains(bodyL, "synology") || strings.Contains(strings.ToLower(title), "diskstation") || strings.Contains(strings.ToLower(title), "synology"):
+		return DeviceIdentity{IP: ip, Manufacturer: "Synology", DeviceType: "NAS / Storage", FriendlyName: cleanGenericWord(title), Source: "http"}, true
+	case strings.Contains(bodyL, "qnap") || strings.Contains(strings.ToLower(title), "qnap"):
+		return DeviceIdentity{IP: ip, Manufacturer: "QNAP", DeviceType: "NAS / Storage", FriendlyName: cleanGenericWord(title), Source: "http"}, true
+	case strings.Contains(bodyL, "airos") || strings.Contains(bodyL, "ubnt") || strings.Contains(strings.ToLower(title), "ubiquiti") || strings.Contains(strings.ToLower(title), "unifi"):
+		devType := "Ubiquiti Device"
+		if strings.Contains(bodyL, "airos") || strings.Contains(bodyL, "airmax") {
+			devType = "Wireless Link"
+		}
+		return DeviceIdentity{IP: ip, Manufacturer: "Ubiquiti", DeviceType: devType, FriendlyName: cleanGenericWord(title), Source: "http"}, true
+	case strings.Contains(bodyL, "fortigate") || strings.Contains(strings.ToLower(title), "fortigate") || strings.Contains(bodyL, "fortinet"):
+		return DeviceIdentity{IP: ip, Manufacturer: "Fortinet", DeviceType: "Firewall", Model: cleanGenericWord(title), Source: "http"}, true
+	case strings.Contains(strings.ToLower(title), "proxmox"):
+		return DeviceIdentity{IP: ip, Manufacturer: "Proxmox", DeviceType: "Virtualization Server", FriendlyName: cleanGenericWord(title), Source: "http"}, true
+	case strings.Contains(strings.ToLower(title), "esxi") || strings.Contains(bodyL, "vmware esxi"):
+		return DeviceIdentity{IP: ip, Manufacturer: "VMware", DeviceType: "ESXi Server", Source: "http"}, true
+	case strings.Contains(bodyL, "moxa") || strings.Contains(strings.ToLower(title), "moxa"):
+		return DeviceIdentity{IP: ip, Manufacturer: "Moxa", DeviceType: "Industrial I/O", Model: cleanGenericWord(title), Source: "http"}, true
+	case strings.Contains(bodyL, "wiznet") || strings.Contains(strings.ToLower(title), "wiznet"):
+		return DeviceIdentity{IP: ip, Manufacturer: "WIZnet", DeviceType: "Embedded Controller", Source: "http"}, true
 	case (strings.Contains(bodyL, "admin_time.html") && strings.Contains(bodyL, "/cgi-bin/config.cgi")) ||
 		strings.Contains(bodyL, "radar_version") || strings.Contains(bodyL, "rf_frequency.html"):
 		return DeviceIdentity{IP: ip, Manufacturer: "CRISP", Model: "CRISP Radar", DeviceType: "Radar", Source: "http"}, true
@@ -616,14 +757,14 @@ func ParseHTTPFingerprint(ip, serverHdr, authHdr, body string) (DeviceIdentity, 
 	if realm := firstSubmatch(realmRe, authHdr); realm != "" && !strings.EqualFold(realm, "login") {
 		return DeviceIdentity{IP: ip, DeviceType: realm, Source: "http"}, true
 	}
-	if title != "" && !strings.EqualFold(title, "login") && !strings.EqualFold(title, "web ui") && !strings.EqualFold(title, "index") && len(title) <= 48 {
-		return DeviceIdentity{IP: ip, FriendlyName: title, Source: "http"}, true
+	if clean := cleanGenericWord(title); clean != "" && len(clean) <= 48 {
+		return DeviceIdentity{IP: ip, FriendlyName: clean, Source: "http"}, true
 	}
 
 	return DeviceIdentity{}, false
 }
 
-func quickSNMPSysDescr(ctx context.Context, ip string) string {
+func probeSNMPIdentity(ctx context.Context, ip string) (DeviceIdentity, bool) {
 	g := &gosnmp.GoSNMP{
 		Target:    ip,
 		Port:      161,
@@ -634,17 +775,54 @@ func quickSNMPSysDescr(ctx context.Context, ip string) string {
 		Context:   ctx,
 	}
 	if err := g.Connect(); err != nil {
-		return ""
+		return DeviceIdentity{}, false
 	}
 	defer g.Conn.Close()
-	res, err := g.Get([]string{".1.3.6.1.2.1.1.1.0"})
+
+	const (
+		oidDescr = ".1.3.6.1.2.1.1.1.0"
+		oidName  = ".1.3.6.1.2.1.1.5.0"
+		oidModel = ".1.3.6.1.2.1.47.1.1.1.1.13.1"
+	)
+	res, err := g.Get([]string{oidDescr, oidName, oidModel})
 	if err != nil || len(res.Variables) == 0 {
-		return ""
+		return DeviceIdentity{}, false
 	}
-	if b, ok := res.Variables[0].Value.([]byte); ok {
-		return strings.TrimSpace(string(b))
+
+	var sd, sn, entModel string
+	for _, v := range res.Variables {
+		if v.Type == gosnmp.NoSuchObject || v.Type == gosnmp.NoSuchInstance || v.Value == nil {
+			continue
+		}
+		var str string
+		if b, ok := v.Value.([]byte); ok {
+			str = sanitizePrintable(string(b))
+		} else {
+			str = sanitizePrintable(fmt.Sprintf("%v", v.Value))
+		}
+		switch v.Name {
+		case oidDescr:
+			sd = str
+		case oidName:
+			sn = str
+		case oidModel:
+			entModel = str
+		}
 	}
-	return strings.TrimSpace(fmt.Sprintf("%v", res.Variables[0].Value))
+	if sd == "" && sn == "" && entModel == "" {
+		return DeviceIdentity{}, false
+	}
+	id := parseSNMPDeviceDescr(ip, sd)
+	if cleanGenericWord(sn) != "" {
+		id.FriendlyName = cleanGenericWord(sn)
+		if id.DeviceType == "" {
+			id.DeviceType = ClassifyHostByName(sn)
+		}
+	}
+	if cleanGenericWord(entModel) != "" && (id.Model == "" || len(entModel) < len(id.Model)) {
+		id.Model = cleanGenericWord(entModel)
+	}
+	return id, true
 }
 
 func parseSNMPDeviceDescr(ip, sd string) DeviceIdentity {

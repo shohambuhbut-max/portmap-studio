@@ -65,11 +65,11 @@ func RunScan(ctx context.Context, req models.ScanRequest, sink ProgressSink) *mo
 		multicastWG.Add(1)
 		go func() {
 			defer multicastWG.Done()
-			emitLog(sink, "info", "Running ONVIF WS-Discovery & SADP multicast model detection...")
+			emitLog(sink, "info", "Running LAN discovery (ONVIF, SADP, Ubiquiti, MikroTik MNDP & SSDP)...")
 			cnt, mARP := fingerprint.DiscoverMulticast(ctx, fpStore)
 			arpStore.AddBatch(mARP)
 			if cnt > 0 {
-				emitLog(sink, "ok", fmt.Sprintf("ONVIF/SADP discovered %d device model(s) (%d IP-MAC pairs added)", cnt, len(mARP)))
+				emitLog(sink, "ok", fmt.Sprintf("LAN discovery identified %d device(s) (%d IP-MAC pairs added)", cnt, len(mARP)))
 			}
 		}()
 	}
@@ -320,7 +320,7 @@ func RunScan(ctx context.Context, req models.ScanRequest, sink ProgressSink) *mo
 		summary.Switches = append(summary.Switches, res)
 	}
 
-	// Phase 4b: Per-host HTTP/SNMP model fingerprinting for access-port devices that didn't answer ONVIF/SADP
+	// Phase 4b: Per-host multi-protocol name & model fingerprinting (NetBIOS, mDNS, unicast ONVIF/UBNT, HTTP/HTTPS/TLS, SNMP sysName, RTSP)
 	if opts.FingerprintDevices {
 		var probeIPs []string
 		seenProbe := make(map[string]bool)
@@ -333,7 +333,7 @@ func RunScan(ctx context.Context, req models.ScanRequest, sink ProgressSink) *mo
 					continue
 				}
 				for _, d := range p.Devices {
-					if d.PrimaryIP != "" && d.Model == "" && !seenProbe[d.PrimaryIP] {
+					if d.PrimaryIP != "" && (d.Model == "" || d.Hostname == "") && !seenProbe[d.PrimaryIP] {
 						seenProbe[d.PrimaryIP] = true
 						probeIPs = append(probeIPs, d.PrimaryIP)
 					}
@@ -341,10 +341,10 @@ func RunScan(ctx context.Context, req models.ScanRequest, sink ProgressSink) *mo
 			}
 		}
 		if len(probeIPs) > 0 {
-			emitProgress(sink, 95, fmt.Sprintf("Fingerprinting %d access device(s) via HTTP/SNMP", len(probeIPs)))
+			emitProgress(sink, 95, fmt.Sprintf("Identifying %d access device(s) via NetBIOS/mDNS/HTTP/TLS/SNMP", len(probeIPs)))
 			probed := fingerprint.ProbeHosts(ctx, probeIPs, fpStore)
 			if probed > 0 {
-				emitLog(sink, "ok", fmt.Sprintf("Auto-detected %d additional device model/type(s) via HTTP/SNMP", probed))
+				emitLog(sink, "ok", fmt.Sprintf("Auto-identified %d additional device name/model(s)", probed))
 				// Apply newly probed identities back to access-port devices
 				for si := range summary.Switches {
 					for pi := range summary.Switches[si].Ports {
@@ -711,7 +711,11 @@ func applyFingerprintToDevice(d *models.ConnectedDevice, lldp *models.LLDPNeighb
 				strings.Contains(d.Vendor, "Sunell") ||
 				id.Manufacturer == "Rhodium" ||
 				id.Manufacturer == "Balter" ||
-				id.Manufacturer == "CRISP") {
+				id.Manufacturer == "CRISP" ||
+				id.Manufacturer == "Raythink" ||
+				id.Manufacturer == "Nellysis" ||
+				id.Manufacturer == "Ubiquiti" ||
+				id.Manufacturer == "MikroTik") {
 				d.Vendor = id.Manufacturer
 			}
 			if id.Model != "" && (d.Model == "" || d.Model == "ADAM-6000") {
@@ -726,6 +730,12 @@ func applyFingerprintToDevice(d *models.ConnectedDevice, lldp *models.LLDPNeighb
 			if id.Source != "" {
 				d.FingerprintSrc = id.Source
 			}
+		}
+	}
+	// Refine role hint from resolved hostname (DNS / NetBIOS / mDNS / SNMP sysName) when generic
+	if d.Hostname != "" && (d.DeviceHint == "" || d.DeviceHint == "Workstation" || d.DeviceHint == "Client PC / Server" || d.DeviceHint == "Windows PC / Server") {
+		if role := fingerprint.ClassifyHostByName(d.Hostname); role != "" {
+			d.DeviceHint = role
 		}
 	}
 	// Enrich from LLDP SystemDesc (e.g. "AXIS C1310-E Mk II Network Horn Speaker, ...")

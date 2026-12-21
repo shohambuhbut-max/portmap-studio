@@ -84,11 +84,15 @@ var db = map[string]VendorInfo{
 	// Industrial I/O, Controllers & Audio
 	"74:FE:48": {"Advantech (ADAM)", "I/O Module"},
 	"00:D0:C9": {"Advantech (ADAM)", "I/O Module"},
+	"00:0B:AB": {"Advantech", "Industrial PC / I/O"},
+	"C4:00:AD": {"Advantech", "Industrial PC / I/O"},
+	"00:90:E8": {"Moxa", "Industrial I/O"},
 	"00:08:DC": {"WIZnet", "Embedded Controller"},
 	"00:0A:35": {"AMD / Xilinx", "Embedded / FPGA"},
 	"00:08:E1": {"Barix", "Audio Streamer"},
 
-	// Security Cameras / NVR / Access Control (very common on Advice PoE switches!)
+	// Security Cameras / NVR / Access Control
+	"04:EE:CD": {"Hikvision", "IP Camera"},
 	"84:94:59": {"Hikvision", "IP Camera"},
 	"08:CC:81": {"Hikvision", "IP Camera"},
 	"0C:75:D2": {"Hikvision", "IP Camera"},
@@ -239,6 +243,18 @@ var db = map[string]VendorInfo{
 	"00:26:B9": {"Dell Inc.", "Workstation"},
 	"74:AC:B9": {"Ubiquiti Networks", "Access Point"},
 	"E4:38:83": {"Ubiquiti Networks", "Access Point"},
+	"00:27:22": {"Ubiquiti Networks", "Wireless Link"},
+	"D0:21:F9": {"Ubiquiti Networks", "Wireless Link"},
+	"00:04:56": {"Cambium Networks", "Wireless Link"},
+	"58:C1:7A": {"Cambium Networks", "Wireless Link"},
+	"00:24:A4": {"Siklu", "Wireless Link"},
+	"D0:EA:11": {"MikroTik", "Router"},
+	"08:55:31": {"MikroTik", "Router"},
+	"48:A9:8A": {"MikroTik", "Router"},
+	"78:9A:18": {"MikroTik", "Router"},
+	"C4:AD:34": {"MikroTik", "Router"},
+	"00:1E:42": {"Teltonika", "Cellular Router"},
+	"0C:C4:7A": {"Supermicro", "Server"},
 
 	// VoIP Phones & Intercoms
 	"00:15:65": {"Yealink", "VoIP Phone"},

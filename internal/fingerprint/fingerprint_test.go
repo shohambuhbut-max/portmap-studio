@@ -1,6 +1,12 @@
 package fingerprint
 
-import "testing"
+import (
+	"bytes"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/binary"
+	"testing"
+)
 
 func TestParseONVIFProbeMatch(t *testing.T) {
 	xml := `<d:ProbeMatch><d:Scopes>onvif://www.onvif.org/type/video_encoder onvif://www.onvif.org/type/ptz onvif://www.onvif.org/MAC/98:f1:12:b8:bb:db onvif://www.onvif.org/hardware/DS-2DF8242I5X-AELW onvif://www.onvif.org/name/HIKVISION%20DS-2DF8242I5X-AELW</d:Scopes></d:ProbeMatch>`
@@ -48,5 +54,125 @@ func TestParseHTTPFingerprint(t *testing.T) {
 	id3, ok := ParseHTTPFingerprint("192.168.66.79", "", "", crispBody)
 	if !ok || id3.Manufacturer != "CRISP" || id3.DeviceType != "Radar" || id3.Model != "CRISP Radar" {
 		t.Fatalf("unexpected CRISP Radar fingerprint: %+v", id3)
+	}
+
+	// Raythink PC464A1 & Uniview Thermal TIC ONVIF scopes
+	rayXML := `<d:ProbeMatch><d:Scopes>onvif://www.onvif.org/hardware/PC464A1 onvif://www.onvif.org/name/General</d:Scopes></d:ProbeMatch>`
+	if id, ok := ParseONVIFProbeMatch("192.168.12.34", rayXML); !ok || id.Manufacturer != "Raythink" || id.Model != "PC464A1" {
+		t.Fatalf("unexpected Raythink identity: %+v", id)
+	}
+	unvXML := `<d:ProbeMatch><d:Scopes>onvif://www.onvif.org/hardware/TIC2626S-F35-4F12AC-I3</d:Scopes></d:ProbeMatch>`
+	if id, ok := ParseONVIFProbeMatch("172.17.10.55", unvXML); !ok || id.Manufacturer != "Uniview" || id.DeviceType != "Thermal Camera" {
+		t.Fatalf("unexpected Uniview Thermal identity: %+v", id)
+	}
+}
+
+func TestParseNetBIOSNodeStatus(t *testing.T) {
+	var pkt bytes.Buffer
+	// 12-byte header + compressed name (2 bytes) + type/class/ttl/rdlen (10 bytes) = 24 bytes
+	pkt.Write(make([]byte, 12))
+	pkt.Write([]byte{0xC0, 0x0C})
+	pkt.Write(make([]byte, 10))
+	// 2 names: "SRV-AMATZIA    " (0x00, unique=0x0400) and "WORKGROUP      " (0x00, group=0x8400)
+	pkt.WriteByte(2)
+	pkt.WriteString("SRV-AMATZIA    ")
+	pkt.Write([]byte{0x00, 0x04, 0x00})
+	pkt.WriteString("WORKGROUP      ")
+	pkt.Write([]byte{0x00, 0x84, 0x00})
+	// Pad to >= 57 bytes
+	pkt.Write(make([]byte, 16))
+
+	host, wg := ParseNetBIOSNodeStatus(pkt.Bytes())
+	if host != "SRV-AMATZIA" || wg != "WORKGROUP" {
+		t.Fatalf("expected SRV-AMATZIA / WORKGROUP, got %q / %q", host, wg)
+	}
+	if role := ClassifyHostByName(host); role != "Server" {
+		t.Fatalf("expected Server role for SRV-AMATZIA, got %q", role)
+	}
+}
+
+func TestParseMDNSPTRResponse(t *testing.T) {
+	var pkt bytes.Buffer
+	// Header: QDCOUNT=0, ANCOUNT=1
+	pkt.Write([]byte{0x00, 0x00, 0x84, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00})
+	// Answer name: 1-byte root label 0x00
+	pkt.WriteByte(0x00)
+	// TYPE=PTR (12), CLASS=IN (1), TTL=120
+	pkt.Write([]byte{0x00, 0x0C, 0x00, 0x01, 0x00, 0x00, 0x00, 0x78})
+	// RDATA: "axis-speaker.local."
+	rdata := []byte{12, 'a', 'x', 'i', 's', '-', 's', 'p', 'e', 'a', 'k', 'e', 'r', 5, 'l', 'o', 'c', 'a', 'l', 0}
+	_ = binary.Write(&pkt, binary.BigEndian, uint16(len(rdata)))
+	pkt.Write(rdata)
+
+	got := ParseMDNSPTRResponse(pkt.Bytes())
+	if got != "axis-speaker" {
+		t.Fatalf("expected axis-speaker, got %q", got)
+	}
+}
+
+func TestParseUbiquitiPacket(t *testing.T) {
+	var pkt bytes.Buffer
+	pkt.Write([]byte{0x01, 0x00, 0x00, 0x00})
+	addTLV := func(typ byte, val []byte) {
+		pkt.WriteByte(typ)
+		_ = binary.Write(&pkt, binary.BigEndian, uint16(len(val)))
+		pkt.Write(val)
+	}
+	addTLV(0x02, []byte{0x24, 0xA4, 0x3C, 0x11, 0x22, 0x33, 192, 168, 1, 20})
+	addTLV(0x0B, []byte("Wireless-Link-Eliav"))
+	addTLV(0x14, []byte("NanoBeam 5AC Gen2"))
+	addTLV(0x03, []byte("WA.v8.7.11"))
+
+	id, ok := ParseUbiquitiPacket("192.168.1.20", pkt.Bytes())
+	if !ok {
+		t.Fatalf("expected Ubiquiti packet parse")
+	}
+	if id.Manufacturer != "Ubiquiti" || id.Model != "NanoBeam 5AC Gen2" || id.FriendlyName != "Wireless-Link-Eliav" || id.DeviceType != "Wireless Link" || id.MAC != "24:A4:3C:11:22:33" {
+		t.Fatalf("unexpected Ubiquiti identity: %+v", id)
+	}
+}
+
+func TestParseMNDPPacket(t *testing.T) {
+	var pkt bytes.Buffer
+	pkt.Write([]byte{0x00, 0x00, 0x00, 0x01})
+	addTLV := func(typ uint16, val []byte) {
+		_ = binary.Write(&pkt, binary.BigEndian, typ)
+		_ = binary.Write(&pkt, binary.BigEndian, uint16(len(val)))
+		pkt.Write(val)
+	}
+	addTLV(0x0001, []byte{0xD0, 0xEA, 0x11, 0xCC, 0xCE, 0xBA})
+	addTLV(0x0005, []byte("RTR-Tower-Main"))
+	addTLV(0x0008, []byte("MikroTik"))
+	addTLV(0x000C, []byte("RB4011iGS+"))
+	addTLV(0x0011, []byte{192, 168, 12, 95})
+
+	id, ok := ParseMNDPPacket("192.168.12.95", pkt.Bytes())
+	if !ok {
+		t.Fatalf("expected MNDP parse")
+	}
+	if id.Manufacturer != "MikroTik" || id.Model != "RB4011iGS+" || id.FriendlyName != "RTR-Tower-Main" || id.DeviceType != "Router" {
+		t.Fatalf("unexpected MNDP identity: %+v", id)
+	}
+}
+
+func TestParseSSDP_TLS_RTSP(t *testing.T) {
+	xml := `<root><device><friendlyName>DS920-NVR</friendlyName><manufacturer>Synology Inc.</manufacturer><modelName>DS920+</modelName></device></root>`
+	if id, ok := ParseSSDPDeviceXML("10.10.30.5", xml); !ok || id.FriendlyName != "DS920-NVR" || id.Model != "DS920+" || id.DeviceType != "NAS / Storage" {
+		t.Fatalf("unexpected SSDP identity: %+v", id)
+	}
+
+	cert := &x509.Certificate{
+		Subject: pkix.Name{
+			CommonName:   "FG-100F-CORE",
+			Organization: []string{"Fortinet"},
+		},
+	}
+	if id, ok := ParseTLSCertificate("10.10.1.1", cert); !ok || id.FriendlyName != "FG-100F-CORE" || id.Manufacturer != "Fortinet" || id.DeviceType != "Firewall" {
+		t.Fatalf("unexpected TLS identity: %+v", id)
+	}
+
+	rtsp := "RTSP/1.0 200 OK\r\nCSeq: 1\r\nServer: Hikvision-RTSP/1.0\r\n\r\n"
+	if id, ok := ParseRTSPBanner("192.168.12.14", rtsp); !ok || id.Manufacturer != "Hikvision" || id.DeviceType != "IP Camera" {
+		t.Fatalf("unexpected RTSP identity: %+v", id)
 	}
 }
