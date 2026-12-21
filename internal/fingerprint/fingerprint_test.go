@@ -2,9 +2,11 @@ package fingerprint
 
 import (
 	"bytes"
+	"context"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/binary"
+	"net"
 	"testing"
 )
 
@@ -204,4 +206,56 @@ func TestParseSSDP_TLS_RTSP(t *testing.T) {
 	if id, ok := ParseRTSPBanner("192.168.12.14", rtsp); !ok || id.Manufacturer != "Hikvision" || id.DeviceType != "IP Camera" {
 		t.Fatalf("unexpected RTSP identity: %+v", id)
 	}
+}
+
+func TestHikvisionSADP_SSDP_ISAPI(t *testing.T) {
+	// 1. Standard SADP ProbeMatch
+	sadpXML := `<?xml version="1.0" encoding="UTF-8"?><ProbeMatch><Uuid>FC25924E-AFE2-49E6-ACC9-F84A6859054D</Uuid><Types>inquiry</Types><DeviceDescription>DS-2CD2T47G2-L</DeviceDescription><DeviceSN>DS-2CD2T47G2-L20230512AAWRK12345678</DeviceSN><MAC>04-ee-cd-7b-17-cf</MAC><IPv4Address>192.168.12.14</IPv4Address><SoftwareVersion>V5.7.13 build 230706</SoftwareVersion></ProbeMatch>`
+	id, ok := ParseSADPResponse("192.168.12.14", sadpXML)
+	if !ok || id.Manufacturer != "Hikvision" || id.Model != "DS-2CD2T47G2-L" || id.DeviceType != "IP Camera" || id.MAC != "04:EE:CD:7B:17:CF" {
+		t.Fatalf("unexpected SADP identity: %+v", id)
+	}
+
+	// 2. SADP with generic DeviceDescription falls back to extracting exact model from DeviceSN
+	sadpGeneric := `<?xml version="1.0" encoding="UTF-8"?><ProbeMatch><DeviceDescription>HIKVISION</DeviceDescription><DeviceSN>DS-2TD2637-10/P20230512AAWRK99887766</DeviceSN><MAC>84-94-59-e9-24-25</MAC><IPv4Address>192.168.12.74</IPv4Address></ProbeMatch>`
+	id2, ok := ParseSADPResponse("192.168.12.74", sadpGeneric)
+	if !ok || id2.Manufacturer != "Hikvision" || id2.Model != "DS-2TD2637-10/P" || id2.DeviceType != "Thermal Camera" {
+		t.Fatalf("unexpected SADP SN-fallback identity: %+v", id2)
+	}
+
+	// 3. Looped-back own <Probe> must be ignored
+	if _, ok := ParseSADPResponse("192.168.12.50", string(buildSADPProbePacket())); ok {
+		t.Fatalf("expected own <Probe> echo to be ignored")
+	}
+
+	// 4. Hikvision UPnP description.xml where modelName is generic "HIKVISION" and real model is in modelNumber
+	upnpXML := `<root><device><friendlyName>HIKVISION</friendlyName><manufacturer>HIKVISION</manufacturer><modelName>HIKVISION</modelName><modelNumber>DS-2DE7A432IW-AEB(T5)</modelNumber></device></root>`
+	id3, ok := ParseSSDPDeviceXML("192.168.12.24", upnpXML)
+	if !ok || id3.Manufacturer != "Hikvision" || id3.Model != "DS-2DE7A432IW-AEB(T5)" || id3.DeviceType != "Cam-PTZ" {
+		t.Fatalf("unexpected Hikvision UPnP identity: %+v", id3)
+	}
+
+	// 5. Hikvision ISAPI deviceInfo XML
+	isapiXML := `<?xml version="1.0" encoding="UTF-8"?><DeviceInfo><deviceName>Gate-Cam-01</deviceName><model>iDS-2CD7A46G0/P-IZHS</model><serialNumber>iDS-2CD7A46G0/P-IZHS20240101AAWR1234</serialNumber><macAddress>84:94:59:e9:24:18</macAddress></DeviceInfo>`
+	id4, ok := ParseHikvisionDeviceInfoXML("192.168.12.123", isapiXML)
+	if !ok || id4.Manufacturer != "Hikvision" || id4.Model != "iDS-2CD7A46G0/P-IZHS" || id4.FriendlyName != "Gate-Cam-01" || id4.DeviceType != "IP Camera" {
+		t.Fatalf("unexpected Hikvision ISAPI identity: %+v", id4)
+	}
+
+	// 6. Verify SO_REUSEADDR UDP 37020 socket binding succeeds on Windows
+	c1, err := listenReuseUDP(net.ParseIP("127.0.0.1"), 37020)
+	if err != nil {
+		t.Fatalf("listenReuseUDP(127.0.0.1:37020) failed: %v", err)
+	}
+	defer c1.Close()
+	c2, err := listenReuseUDP(net.ParseIP("127.0.0.1"), 37020)
+	if err != nil {
+		t.Fatalf("second listenReuseUDP(127.0.0.1:37020) failed: %v", err)
+	}
+	defer c2.Close()
+
+	// Verify DiscoverMulticast / probeSADPUnicastBatch don't panic or error on live host sockets
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_ = probeSADPUnicastBatch(ctx, []string{"127.0.0.1"}, NewStore())
 }

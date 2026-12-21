@@ -3,6 +3,7 @@ package fingerprint
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"fmt"
 	"io"
@@ -135,8 +136,8 @@ func mergeIdentity(cur, incoming DeviceIdentity) DeviceIdentity {
 // MikroTik MNDP UDP 5678, and SSDP/UPnP UDP 1900) in parallel across all active local IPv4 interfaces.
 // Also returns any discovered IP-MAC pairs for ARP enrichment!
 func DiscoverMulticast(ctx context.Context, store *Store) (discovered int, arpPairs []models.ARPEntry) {
-	localIPs := activeLocalIPv4s()
-	if len(localIPs) == 0 {
+	localIFs := activeLocalIFIPs()
+	if len(localIFs) == 0 {
 		return 0, nil
 	}
 
@@ -159,28 +160,28 @@ func DiscoverMulticast(ctx context.Context, store *Store) (discovered int, arpPa
 		arpMu.Unlock()
 	}
 
-	for _, lip := range localIPs {
+	for _, lif := range localIFs {
 		wg.Add(5)
 		go func(ip net.IP) {
 			defer wg.Done()
 			probeONVIFOnIface(ctx, ip, store, addARP)
-		}(lip)
-		go func(ip net.IP) {
+		}(lif.ip)
+		go func(info localIFIP) {
 			defer wg.Done()
-			probeSADPOnIface(ctx, ip, store, addARP)
-		}(lip)
+			probeSADPOnIface(ctx, info, store, addARP)
+		}(lif)
 		go func(ip net.IP) {
 			defer wg.Done()
 			probeUbiquitiOnIface(ctx, ip, store, addARP)
-		}(lip)
+		}(lif.ip)
 		go func(ip net.IP) {
 			defer wg.Done()
 			probeMNDPOnIface(ctx, ip, store, addARP)
-		}(lip)
+		}(lif.ip)
 		go func(ip net.IP) {
 			defer wg.Done()
 			probeSSDPOnIface(ctx, ip, store)
-		}(lip)
+		}(lif.ip)
 	}
 	wg.Wait()
 	return store.Count(), arpPairs
@@ -216,6 +217,33 @@ func ProbeHosts(ctx context.Context, ips []string, store *Store) int {
 	}
 	if len(targets) == 0 {
 		return 0
+	}
+
+	// Fast batch Unicast SADP probe (UDP 37020) for hosts still missing a model:
+	// catches Hikvision cameras across IGMP-snooped switches or routed subnets where multicast didn't reach.
+	var sadpIPs []string
+	for _, t := range targets {
+		if t.needModel {
+			sadpIPs = append(sadpIPs, t.ip)
+		}
+	}
+	sadpFound := 0
+	if len(sadpIPs) > 0 {
+		sadpFound = probeSADPUnicastBatch(ctx, sadpIPs, store)
+		// Refresh target flags so cameras already identified by unicast SADP skip slower HTTP/SNMP probing
+		refreshed := targets[:0]
+		for _, t := range targets {
+			existing, ok := store.Lookup(t.ip, "")
+			t.needModel = !ok || existing.Model == "" || existing.DeviceType == ""
+			t.needName = !ok || existing.FriendlyName == ""
+			if t.needModel || t.needName {
+				refreshed = append(refreshed, t)
+			}
+		}
+		targets = refreshed
+		if len(targets) == 0 {
+			return sadpFound
+		}
 	}
 
 	client := &http.Client{
@@ -261,7 +289,7 @@ func ProbeHosts(ctx context.Context, ips []string, store *Store) int {
 		}()
 	}
 	wg.Wait()
-	return found
+	return found + sadpFound
 }
 
 // ==================== ONVIF WS-DISCOVERY (UDP 239.255.255.250:3702) ====================
@@ -437,15 +465,20 @@ func classifyVideoDevice(model, name string, isPTZ, isNVR, isVideo, isAudio bool
 	mu := strings.ToUpper(model)
 	nu := strings.ToUpper(name)
 	switch {
-	case isNVR || strings.Contains(nu, "DVR") || strings.Contains(nu, "NVR") || strings.HasPrefix(mu, "DS-7") || strings.HasPrefix(mu, "DS-8") || strings.HasPrefix(mu, "DS-9"):
+	case isNVR || strings.Contains(nu, "DVR") || strings.Contains(nu, "NVR") ||
+		strings.HasPrefix(mu, "DS-7") || strings.HasPrefix(mu, "DS-8") || strings.HasPrefix(mu, "DS-9") ||
+		strings.HasPrefix(mu, "IDS-7") || strings.HasPrefix(mu, "IDS-8") || strings.HasPrefix(mu, "IDS-9"):
 		return "DVR / NVR"
-	case strings.Contains(nu, "THERMAL") || strings.HasPrefix(mu, "DS-2TD") || strings.HasPrefix(mu, "TIC") || strings.Contains(nu, "SII-OP"):
+	case strings.Contains(nu, "THERMAL") || strings.HasPrefix(mu, "DS-2TD") || strings.HasPrefix(mu, "DS-2TP") ||
+		strings.HasPrefix(mu, "DS-2TR") || strings.HasPrefix(mu, "DS-2TX") || strings.HasPrefix(mu, "TIC") || strings.Contains(nu, "SII-OP"):
 		return "Thermal Camera"
-	case strings.HasPrefix(mu, "DS-2DF") || strings.HasPrefix(mu, "DS-2DE") || strings.HasPrefix(mu, "RPZ") || strings.Contains(nu, "PTZ"):
+	case strings.HasPrefix(mu, "DS-2DF") || strings.HasPrefix(mu, "DS-2DE") || strings.HasPrefix(mu, "DS-2DY") ||
+		strings.HasPrefix(mu, "DS-2SE") || strings.HasPrefix(mu, "IDS-2DF") || strings.HasPrefix(mu, "IDS-2DE") ||
+		strings.HasPrefix(mu, "RPZ") || strings.Contains(nu, "PTZ"):
 		return "Cam-PTZ"
-	case strings.HasPrefix(mu, "DS-2CD") || strings.HasPrefix(mu, "IP-T"):
+	case strings.HasPrefix(mu, "DS-2CD") || strings.HasPrefix(mu, "IDS-2CD") || strings.HasPrefix(mu, "IP-T"):
 		return "IP Camera"
-	case isPTZ && !strings.HasPrefix(mu, "DS-2CD"):
+	case isPTZ && !strings.HasPrefix(mu, "DS-2CD") && !strings.HasPrefix(mu, "IDS-2CD"):
 		return "Cam-PTZ"
 	case isVideo:
 		return "IP Camera"
@@ -459,61 +492,315 @@ func classifyVideoDevice(model, name string, isPTZ, isNVR, isVideo, isAudio bool
 // ==================== HIKVISION SADP DISCOVERY (UDP 239.255.255.250:37020) ====================
 
 var (
-	sadpTagModel = regexp.MustCompile(`(?is)<DeviceDescription>(.*?)</DeviceDescription>`)
-	sadpTagMAC   = regexp.MustCompile(`(?is)<MAC>(.*?)</MAC>`)
-	sadpTagIP    = regexp.MustCompile(`(?is)<IPv4Address>(.*?)</IPv4Address>`)
-	sadpTagFW    = regexp.MustCompile(`(?is)<SoftwareVersion>(.*?)</SoftwareVersion>`)
+	sadpTagModel      = regexp.MustCompile(`(?is)<DeviceDescription[^>]*>(.*?)</DeviceDescription>`)
+	sadpTagSN         = regexp.MustCompile(`(?is)<DeviceSN[^>]*>(.*?)</DeviceSN>`)
+	sadpTagName       = regexp.MustCompile(`(?is)<DeviceName[^>]*>(.*?)</DeviceName>`)
+	sadpTagMAC        = regexp.MustCompile(`(?is)<MAC[^>]*>(.*?)</MAC>`)
+	sadpTagIP         = regexp.MustCompile(`(?is)<IPv4Address[^>]*>(.*?)</IPv4Address>`)
+	sadpTagFW         = regexp.MustCompile(`(?is)<SoftwareVersion[^>]*>(.*?)</SoftwareVersion>`)
+	hikSNModelRe      = regexp.MustCompile(`(?i)^((?:i?DS|IDS|HWI|IPC|NVR|DVR)-[0-9A-Z][0-9A-Z/().+-]{2,26}?)(?:20[12]\d[01]\d[0-3]\d)`)
+	hikModelRe        = regexp.MustCompile(`(?i)\b((?:i?DS|IDS)-[0-9][A-Z0-9/().+-]{3,28})\b`)
+	isapiTagModel     = regexp.MustCompile(`(?is)<model[^>]*>(.*?)</model>`)
+	isapiTagDevName   = regexp.MustCompile(`(?is)<deviceName[^>]*>(.*?)</deviceName>`)
+	isapiTagSerial    = regexp.MustCompile(`(?is)<serialNumber[^>]*>(.*?)</serialNumber>`)
+	isapiTagMAC       = regexp.MustCompile(`(?is)<macAddress[^>]*>(.*?)</macAddress>`)
+	isapiTagFirmware  = regexp.MustCompile(`(?is)<firmwareVersion[^>]*>(.*?)</firmwareVersion>`)
 )
 
-func probeSADPOnIface(ctx context.Context, localIP net.IP, store *Store, addARP func(ip, mac, src string)) {
-	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: localIP, Port: 0})
-	if err != nil {
-		return
+func newSADPUUID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "13A888A9-F1B1-4020-AE9F-05607682D23B"
 	}
-	defer conn.Close()
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%08X-%04X-%04X-%04X-%012X", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
 
-	probe := `<?xml version="1.0" encoding="utf-8"?><Probe><Uuid>12345678-1234-1234-1234-1234567890AB</Uuid><Types>inquiry</Types></Probe>`
-	dst := &net.UDPAddr{IP: net.ParseIP("239.255.255.250"), Port: 37020}
-	_, _ = conn.WriteToUDP([]byte(probe), dst)
+func buildSADPProbePacket() []byte {
+	return []byte(fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?><Probe><Uuid>%s</Uuid><Types>inquiry</Types></Probe>`, newSADPUUID()))
+}
 
-	_ = conn.SetReadDeadline(time.Now().Add(1800 * time.Millisecond))
-	buf := make([]byte, 8192)
-	for {
-		if ctx.Err() != nil {
-			return
+// extractModelFromHikSN recovers the exact model prefix (e.g. "DS-2CD2T47G2-L") from a Hikvision serial
+// number like "DS-2CD2T47G2-L20230512AAWRK12345678".
+func extractModelFromHikSN(sn string) string {
+	sn = strings.TrimSpace(sn)
+	if m := hikSNModelRe.FindStringSubmatch(sn); len(m) == 2 {
+		return strings.TrimRight(strings.TrimSpace(m[1]), "-_")
+	}
+	return ""
+}
+
+func isGenericHikModel(s string) bool {
+	low := strings.ToLower(strings.TrimSpace(s))
+	switch low {
+	case "", "hikvision", "ip camera", "ipcamera", "ipc", "network camera", "camera", "nvr", "dvr", "general", "unknown", "none":
+		return true
+	}
+	return false
+}
+
+// ParseSADPResponse decodes a Hikvision SADP <ProbeMatch> XML response.
+func ParseSADPResponse(senderIP, body string) (DeviceIdentity, bool) {
+	// Ignore our own looped-back <Probe> requests
+	if strings.Contains(body, "<Probe>") && !strings.Contains(body, "<ProbeMatch") {
+		return DeviceIdentity{}, false
+	}
+	model := sanitizePrintable(firstSubmatch(sadpTagModel, body))
+	sn := sanitizePrintable(firstSubmatch(sadpTagSN, body))
+	devName := sanitizePrintable(firstSubmatch(sadpTagName, body))
+	mac := oui.NormalizeMAC(firstSubmatch(sadpTagMAC, body))
+	ip := strings.TrimSpace(firstSubmatch(sadpTagIP, body))
+	if ip == "" {
+		ip = senderIP
+	}
+	fw := sanitizePrintable(firstSubmatch(sadpTagFW, body))
+
+	// Strip duplicate brand prefix from model
+	for _, pref := range []string{"HIKVISION ", "Hikvision "} {
+		if strings.HasPrefix(model, pref) {
+			model = strings.TrimSpace(strings.TrimPrefix(model, pref))
 		}
-		n, addr, err := conn.ReadFromUDP(buf)
+	}
+	// If DeviceDescription is empty or generic ("IP Camera", "HIKVISION"), extract exact model from DeviceSN!
+	if isGenericHikModel(model) && sn != "" {
+		if snModel := extractModelFromHikSN(sn); snModel != "" {
+			model = snModel
+		}
+	}
+	if model == "" && mac == "" && sn == "" {
+		return DeviceIdentity{}, false
+	}
+
+	mfg := "Hikvision"
+	mu := strings.ToUpper(strings.TrimSpace(model))
+	if strings.HasPrefix(mu, "RPZ") {
+		mfg = "Rhodium"
+	} else if strings.HasPrefix(mu, "IP-T") {
+		mfg = "Balter"
+	} else if strings.HasPrefix(mu, "PC464") {
+		mfg = "Raythink"
+	}
+
+	friendly := cleanGenericWord(devName)
+	if strings.EqualFold(friendly, "hikvision") || strings.EqualFold(friendly, model) {
+		friendly = ""
+	}
+
+	return DeviceIdentity{
+		IP:           ip,
+		MAC:          mac,
+		Manufacturer: mfg,
+		Model:        model,
+		DeviceType:   classifyVideoDevice(model, devName+" "+model, false, false, true, false),
+		FriendlyName: friendly,
+		Firmware:     fw,
+		Source:       "sadp",
+	}, true
+}
+
+// ParseHikvisionDeviceInfoXML extracts model, friendly name, MAC, and firmware from /ISAPI/System/deviceInfo XML.
+func ParseHikvisionDeviceInfoXML(ip, body string) (DeviceIdentity, bool) {
+	if !strings.Contains(strings.ToLower(body), "<deviceinfo") {
+		return DeviceIdentity{}, false
+	}
+	model := sanitizePrintable(firstSubmatch(isapiTagModel, body))
+	sn := sanitizePrintable(firstSubmatch(isapiTagSerial, body))
+	devName := sanitizePrintable(firstSubmatch(isapiTagDevName, body))
+	mac := oui.NormalizeMAC(firstSubmatch(isapiTagMAC, body))
+	fw := sanitizePrintable(firstSubmatch(isapiTagFirmware, body))
+	if isGenericHikModel(model) && sn != "" {
+		if snModel := extractModelFromHikSN(sn); snModel != "" {
+			model = snModel
+		}
+	}
+	if model == "" && devName == "" && mac == "" {
+		return DeviceIdentity{}, false
+	}
+	mfg := "Hikvision"
+	if strings.HasPrefix(strings.ToUpper(model), "RPZ") {
+		mfg = "Rhodium"
+	}
+	return DeviceIdentity{
+		IP:           ip,
+		MAC:          mac,
+		Manufacturer: mfg,
+		Model:        model,
+		DeviceType:   classifyVideoDevice(model, devName+" "+model, false, false, true, false),
+		FriendlyName: cleanGenericWord(devName),
+		Firmware:     fw,
+		Source:       "isapi",
+	}, true
+}
+
+func probeSADPOnIface(ctx context.Context, lif localIFIP, store *Store, addARP func(ip, mac, src string)) {
+	const sadpPort = 37020
+	mcastAddr := &net.UDPAddr{IP: net.ParseIP("239.255.255.250"), Port: sadpPort}
+
+	// Bind directly to localIP:37020 (with SO_REUSEADDR) because Hikvision cameras reply unicast
+	// back to UDP port 37020 (and some newer firmwares reply multicast to 239.255.255.250:37020).
+	ucConn, err := listenReuseUDP(lif.ip, sadpPort)
+	if err != nil {
+		// Fallback to ephemeral port if 37020 is unavailable on this interface
+		ucConn, err = net.ListenUDP("udp4", &net.UDPAddr{IP: lif.ip, Port: 0})
 		if err != nil {
 			return
 		}
-		body := string(buf[:n])
-		model := firstSubmatch(sadpTagModel, body)
-		mac := oui.NormalizeMAC(firstSubmatch(sadpTagMAC, body))
-		ip := firstSubmatch(sadpTagIP, body)
-		if ip == "" {
-			ip = addr.IP.String()
-		}
-		fw := firstSubmatch(sadpTagFW, body)
-		if model == "" && mac == "" {
-			continue
-		}
-		mfg := "Hikvision"
-		if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(model)), "RPZ") {
-			mfg = "Rhodium"
-		}
-		store.Merge(DeviceIdentity{
-			IP:           ip,
-			MAC:          mac,
-			Manufacturer: mfg,
-			Model:        model,
-			DeviceType:   classifyVideoDevice(model, model, false, false, true, false),
-			Firmware:     fw,
-			Source:       "sadp",
-		})
-		if mac != "" {
-			addARP(ip, mac, "sadp")
+	}
+	defer ucConn.Close()
+
+	// Also join multicast group 239.255.255.250:37020 on this interface to capture multicast <ProbeMatch> replies
+	var mcConn *net.UDPConn
+	if lif.iface != nil {
+		if c, merr := net.ListenMulticastUDP("udp4", lif.iface, mcastAddr); merr == nil {
+			mcConn = c
+			defer mcConn.Close()
 		}
 	}
+
+	deadline := time.Now().Add(2200 * time.Millisecond)
+	_ = ucConn.SetReadDeadline(deadline)
+	if mcConn != nil {
+		_ = mcConn.SetReadDeadline(deadline)
+	}
+
+	handlePacket := func(senderIP string, data []byte) {
+		if id, ok := ParseSADPResponse(senderIP, string(data)); ok {
+			store.Merge(id)
+			if id.MAC != "" {
+				addARP(id.IP, id.MAC, "sadp")
+			}
+		}
+	}
+
+	var readWG sync.WaitGroup
+	readLoop := func(c *net.UDPConn) {
+		defer readWG.Done()
+		buf := make([]byte, 8192)
+		for {
+			if ctx.Err() != nil {
+				return
+			}
+			n, addr, rerr := c.ReadFromUDP(buf)
+			if rerr != nil {
+				return
+			}
+			if n > 0 && addr != nil {
+				handlePacket(addr.IP.String(), buf[:n])
+			}
+		}
+	}
+
+	readWG.Add(1)
+	go readLoop(ucConn)
+	if mcConn != nil {
+		readWG.Add(1)
+		go readLoop(mcConn)
+	}
+
+	// Send two probes spaced 350ms apart (fresh UUID each time) to survive UDP drops over wireless links
+	for attempt := 0; attempt < 2; attempt++ {
+		if ctx.Err() != nil {
+			break
+		}
+		pkt := buildSADPProbePacket()
+		_, _ = ucConn.WriteToUDP(pkt, mcastAddr)
+		if lif.bcast != nil {
+			_, _ = ucConn.WriteToUDP(pkt, &net.UDPAddr{IP: lif.bcast, Port: sadpPort})
+		}
+		if attempt == 0 {
+			select {
+			case <-ctx.Done():
+			case <-time.After(350 * time.Millisecond):
+			}
+		}
+	}
+
+	readWG.Wait()
+}
+
+// probeSADPUnicastBatch sends direct unicast SADP probes (UDP 37020) to every candidate IP from source port 37020
+// so Hikvision cameras behind IGMP-snooped switches or routed VLANs still report their exact model.
+func probeSADPUnicastBatch(ctx context.Context, ips []string, store *Store) int {
+	if len(ips) == 0 || ctx.Err() != nil {
+		return 0
+	}
+	const sadpPort = 37020
+	conn, err := listenReuseUDP(nil, sadpPort)
+	if err != nil {
+		conn, err = net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: 0})
+		if err != nil {
+			return 0
+		}
+	}
+	defer conn.Close()
+
+	// Also listen on multicast 239.255.255.250:37020 in case a camera responds multicast to a unicast probe
+	var mcConns []*net.UDPConn
+	mcastAddr := &net.UDPAddr{IP: net.ParseIP("239.255.255.250"), Port: sadpPort}
+	for _, lif := range activeLocalIFIPs() {
+		if lif.iface != nil {
+			if mc, merr := net.ListenMulticastUDP("udp4", lif.iface, mcastAddr); merr == nil {
+				mcConns = append(mcConns, mc)
+				defer mc.Close()
+			}
+		}
+	}
+
+	deadline := time.Now().Add(1100 * time.Millisecond)
+	_ = conn.SetReadDeadline(deadline)
+	for _, mc := range mcConns {
+		_ = mc.SetReadDeadline(deadline)
+	}
+
+	var (
+		mu    sync.Mutex
+		found = make(map[string]bool)
+		wg    sync.WaitGroup
+	)
+	readLoop := func(c *net.UDPConn) {
+		defer wg.Done()
+		buf := make([]byte, 8192)
+		for {
+			if ctx.Err() != nil {
+				return
+			}
+			n, addr, rerr := c.ReadFromUDP(buf)
+			if rerr != nil {
+				return
+			}
+			if n > 0 && addr != nil {
+				if id, ok := ParseSADPResponse(addr.IP.String(), string(buf[:n])); ok && id.Model != "" {
+					store.Merge(id)
+					mu.Lock()
+					found[id.IP] = true
+					mu.Unlock()
+				}
+			}
+		}
+	}
+
+	wg.Add(1)
+	go readLoop(conn)
+	for _, mc := range mcConns {
+		wg.Add(1)
+		go readLoop(mc)
+	}
+
+	pkt := buildSADPProbePacket()
+	for _, ipStr := range ips {
+		if ctx.Err() != nil {
+			break
+		}
+		ip := net.ParseIP(strings.TrimSpace(ipStr)).To4()
+		if ip == nil {
+			continue
+		}
+		_, _ = conn.WriteToUDP(pkt, &net.UDPAddr{IP: ip, Port: sadpPort})
+	}
+
+	wg.Wait()
+	return len(found)
 }
 
 // ==================== HTTP / SNMP PER-HOST FINGERPRINTING ====================
@@ -595,10 +882,12 @@ func probeSingleHost(ctx context.Context, client *http.Client, ip string, needMo
 		}
 	}
 
-	// 4. HTTPS GET / + TLS certificate inspection (when HTTP failed or gave no model/brand)
-	if !gotHTTP || (merged.Manufacturer == "" && merged.Model == "") {
+	// 4. HTTPS GET / + TLS certificate inspection (when HTTP failed or gave no exact model yet)
+	gotHTTPS := false
+	if !gotHTTP || merged.Model == "" {
 		if hreq, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+ip+"/", nil); err == nil {
 			if resp, err := client.Do(hreq); err == nil {
+				gotHTTPS = true
 				bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
 				resp.Body.Close()
 				if resp.TLS != nil && len(resp.TLS.PeerCertificates) > 0 {
@@ -608,6 +897,45 @@ func probeSingleHost(ctx context.Context, client *http.Client, ip string, needMo
 				}
 				if id, ok := ParseHTTPFingerprint(ip, resp.Header.Get("Server"), resp.Header.Get("WWW-Authenticate"), string(bodyBytes)); ok {
 					add(id)
+				}
+			}
+		}
+	}
+
+	// 4b. If HTTP/HTTPS identified a Hikvision device without a model, check unauthenticated UPnP /description.xml
+	// and /ISAPI/System/deviceInfo endpoints for exact DS-/iDS- hardware model.
+	if merged.Manufacturer == "Hikvision" && merged.Model == "" {
+		scheme := "http://"
+		if !gotHTTP && gotHTTPS {
+			scheme = "https://"
+		}
+		for _, ep := range []string{"/description.xml", "/ISAPI/System/deviceInfo"} {
+			if ctx.Err() != nil {
+				break
+			}
+			ereq, eerr := http.NewRequestWithContext(ctx, http.MethodGet, scheme+ip+ep, nil)
+			if eerr != nil {
+				continue
+			}
+			eresp, eerr := client.Do(ereq)
+			if eerr != nil {
+				continue
+			}
+			eb, _ := io.ReadAll(io.LimitReader(eresp.Body, 16384))
+			eresp.Body.Close()
+			if eresp.StatusCode != http.StatusOK || len(eb) == 0 {
+				continue
+			}
+			s := string(eb)
+			if ep == "/description.xml" {
+				if id, ok := ParseSSDPDeviceXML(ip, s); ok && id.Model != "" {
+					add(id)
+					break
+				}
+			} else {
+				if id, ok := ParseHikvisionDeviceInfoXML(ip, s); ok && id.Model != "" {
+					add(id)
+					break
 				}
 			}
 		}
@@ -698,11 +1026,17 @@ func ParseHTTPFingerprint(ip, serverHdr, authHdr, body string) (DeviceIdentity, 
 	}
 
 	// 4. Hikvision / OEM ISAPI camera login page
-	if strings.Contains(bodyL, "/doc/page/login.asp") || strings.Contains(bodyL, "hikvision") || strings.Contains(bodyL, "webcomponent") {
+	if strings.Contains(bodyL, "/doc/page/login.asp") || strings.Contains(bodyL, "hikvision") || strings.Contains(bodyL, "webcomponent") || strings.Contains(srvL, "dnvrs-webs") || strings.Contains(srvL, "app-webs") {
+		model := firstSubmatch(hikModelRe, title+" "+authHdr+" "+body)
+		devType := "IP Camera"
+		if model != "" {
+			devType = classifyVideoDevice(model, title+" "+model, false, false, true, false)
+		}
 		return DeviceIdentity{
 			IP:           ip,
 			Manufacturer: "Hikvision",
-			DeviceType:   "IP Camera",
+			Model:        model,
+			DeviceType:   devType,
 			Source:       "http",
 		}, true
 	}
@@ -911,13 +1245,20 @@ func parseSNMPDeviceDescr(ip, sd string) DeviceIdentity {
 	return id
 }
 
-func activeLocalIPv4s() []net.IP {
+type localIFIP struct {
+	iface *net.Interface
+	ip    net.IP
+	bcast net.IP
+}
+
+func activeLocalIFIPs() []localIFIP {
 	ifaces, err := net.Interfaces()
 	if err != nil {
 		return nil
 	}
-	var out []net.IP
-	for _, iface := range ifaces {
+	var out []localIFIP
+	for i := range ifaces {
+		iface := ifaces[i]
 		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
 			continue
 		}
@@ -928,10 +1269,27 @@ func activeLocalIPv4s() []net.IP {
 		for _, a := range addrs {
 			if ipNet, ok := a.(*net.IPNet); ok {
 				if v4 := ipNet.IP.To4(); v4 != nil && !v4.IsLoopback() && !v4.IsLinkLocalUnicast() {
-					out = append(out, v4)
+					var bcast net.IP
+					if len(ipNet.Mask) == 4 {
+						bcast = make(net.IP, 4)
+						for j := 0; j < 4; j++ {
+							bcast[j] = v4[j] | ^ipNet.Mask[j]
+						}
+					}
+					ifaceCopy := iface
+					out = append(out, localIFIP{iface: &ifaceCopy, ip: v4, bcast: bcast})
 				}
 			}
 		}
+	}
+	return out
+}
+
+func activeLocalIPv4s() []net.IP {
+	lifs := activeLocalIFIPs()
+	out := make([]net.IP, 0, len(lifs))
+	for _, l := range lifs {
+		out = append(out, l.ip)
 	}
 	return out
 }

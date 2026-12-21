@@ -493,6 +493,8 @@ var (
 	xmlMfgRe       = regexp.MustCompile(`(?is)<manufacturer[^>]*>(.*?)</manufacturer>`)
 	xmlModelNameRe = regexp.MustCompile(`(?is)<modelName[^>]*>(.*?)</modelName>`)
 	xmlModelNumRe  = regexp.MustCompile(`(?is)<modelNumber[^>]*>(.*?)</modelNumber>`)
+	xmlModelDescRe = regexp.MustCompile(`(?is)<modelDescription[^>]*>(.*?)</modelDescription>`)
+	xmlSerialRe    = regexp.MustCompile(`(?is)<serialNumber[^>]*>(.*?)</serialNumber>`)
 )
 
 // ParseSSDPDeviceXML extracts device name, manufacturer, and model from a UPnP device description XML.
@@ -501,12 +503,34 @@ func ParseSSDPDeviceXML(ip, xmlBody string) (DeviceIdentity, bool) {
 	mfg := sanitizePrintable(firstSubmatch(xmlMfgRe, xmlBody))
 	model := sanitizePrintable(firstSubmatch(xmlModelNameRe, xmlBody))
 	modelNum := sanitizePrintable(firstSubmatch(xmlModelNumRe, xmlBody))
+	modelDesc := sanitizePrintable(firstSubmatch(xmlModelDescRe, xmlBody))
+	serial := sanitizePrintable(firstSubmatch(xmlSerialRe, xmlBody))
+
+	// Normalize generic manufacturer-only modelName (e.g. Hikvision puts <modelName>HIKVISION</modelName>
+	// and puts the actual model like "DS-2CD2T47G2-L" in <modelNumber> / <modelDescription>).
+	if isGenericHikModel(model) || (mfg != "" && strings.EqualFold(model, mfg)) {
+		model = ""
+	}
 	if model == "" {
-		model = modelNum
-	} else if modelNum != "" && !strings.Contains(strings.ToLower(model), strings.ToLower(modelNum)) && len(modelNum) <= 24 {
-		// Prefer concise hardware model code if modelName is generic
-		if len(model) > 28 || strings.Contains(strings.ToLower(model), "camera") {
+		if !isGenericHikModel(modelNum) {
 			model = modelNum
+		} else if !isGenericHikModel(modelDesc) && len(modelDesc) <= 40 {
+			model = modelDesc
+		}
+	} else if !isGenericHikModel(modelNum) && !strings.Contains(strings.ToLower(model), strings.ToLower(modelNum)) && len(modelNum) <= 28 {
+		// Prefer concise hardware model code if modelName is generic or verbose
+		if len(model) > 28 || strings.Contains(strings.ToLower(model), "camera") || hikModelRe.MatchString(modelNum) {
+			model = modelNum
+		}
+	}
+	if model == "" && serial != "" {
+		if snModel := extractModelFromHikSN(serial); snModel != "" {
+			model = snModel
+		}
+	}
+	for _, pref := range []string{"HIKVISION ", "Hikvision "} {
+		if strings.HasPrefix(model, pref) {
+			model = strings.TrimSpace(strings.TrimPrefix(model, pref))
 		}
 	}
 	if friendly == "" && mfg == "" && model == "" {
@@ -514,13 +538,18 @@ func ParseSSDPDeviceXML(ip, xmlBody string) (DeviceIdentity, bool) {
 	}
 
 	hay := strings.ToLower(friendly + " " + mfg + " " + model)
+	if strings.Contains(hay, "hikvision") || hikModelRe.MatchString(model) {
+		mfg = "Hikvision"
+	}
 	devType := ""
 	switch {
 	case strings.Contains(hay, "speaker") || strings.Contains(hay, "horn"):
 		devType = "Network Speaker"
+	case strings.EqualFold(mfg, "Hikvision") || hikModelRe.MatchString(model):
+		devType = classifyVideoDevice(model, friendly+" "+model, false, false, true, false)
 	case strings.Contains(hay, "ptz"):
 		devType = "Cam-PTZ"
-	case strings.Contains(hay, "camera") || strings.Contains(hay, "ipcam") || strings.Contains(hay, "hikvision") || strings.Contains(hay, "dahua") || strings.Contains(hay, "axis"):
+	case strings.Contains(hay, "camera") || strings.Contains(hay, "ipcam") || strings.Contains(hay, "dahua") || strings.Contains(hay, "axis"):
 		devType = "IP Camera"
 	case strings.Contains(hay, "synology") || strings.Contains(hay, "qnap") || strings.Contains(hay, "diskstation") || strings.Contains(hay, "nas"):
 		devType = "NAS / Storage"
@@ -624,17 +653,24 @@ func probeONVIFUnicast(ctx context.Context, ip string) (DeviceIdentity, bool) {
 		return DeviceIdentity{}, false
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(450 * time.Millisecond))
-	probe := `<?xml version="1.0" encoding="UTF-8"?><e:Envelope xmlns:e="http://www.w3.org/2003/05/soap-envelope" xmlns:w="http://schemas.xmlsoap.org/ws/2004/08/addressing" xmlns:d="http://schemas.xmlsoap.org/ws/2005/04/discovery" xmlns:dn="http://www.onvif.org/ver10/network/wsdl"><e:Header><w:MessageID>uuid:a1b2c3d4-1111-2222-3333-444455556666</w:MessageID><w:To e:mustUnderstand="true">urn:schemas-xmlsoap-org:ws:2005:04:discovery</w:To><w:Action a:mustUnderstand="true" xmlns:a="http://schemas.xmlsoap.org/ws/2004/08/addressing">http://schemas.xmlsoap.org/ws/2005/04/discovery/Probe</w:Action></e:Header><e:Body><d:Probe><d:Types>dn:NetworkVideoTransmitter</d:Types></d:Probe></e:Body></e:Envelope>`
-	if _, err := conn.Write([]byte(probe)); err != nil {
-		return DeviceIdentity{}, false
+	probes := []string{
+		fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?><e:Envelope xmlns:e="http://www.w3.org/2003/05/soap-envelope" xmlns:w="http://schemas.xmlsoap.org/ws/2004/08/addressing" xmlns:d="http://schemas.xmlsoap.org/ws/2005/04/discovery" xmlns:dn="http://www.onvif.org/ver10/network/wsdl"><e:Header><w:MessageID>uuid:%s</w:MessageID><w:To e:mustUnderstand="true">urn:schemas-xmlsoap-org:ws:2005:04:discovery</w:To><w:Action a:mustUnderstand="true" xmlns:a="http://schemas.xmlsoap.org/ws/2004/08/addressing">http://schemas.xmlsoap.org/ws/2005/04/discovery/Probe</w:Action></e:Header><e:Body><d:Probe><d:Types>dn:NetworkVideoTransmitter</d:Types></d:Probe></e:Body></e:Envelope>`, newSADPUUID()),
+		fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?><e:Envelope xmlns:e="http://www.w3.org/2003/05/soap-envelope" xmlns:w="http://schemas.xmlsoap.org/ws/2004/08/addressing" xmlns:d="http://schemas.xmlsoap.org/ws/2005/04/discovery" xmlns:tds="http://www.onvif.org/ver10/device/wsdl"><e:Header><w:MessageID>uuid:%s</w:MessageID><w:To e:mustUnderstand="true">urn:schemas-xmlsoap-org:ws:2005:04:discovery</w:To><w:Action a:mustUnderstand="true" xmlns:a="http://schemas.xmlsoap.org/ws/2004/08/addressing">http://schemas.xmlsoap.org/ws/2005/04/discovery/Probe</w:Action></e:Header><e:Body><d:Probe><d:Types>tds:Device</d:Types></d:Probe></e:Body></e:Envelope>`, newSADPUUID()),
 	}
 	buf := make([]byte, 8192)
-	n, err := conn.Read(buf)
-	if err != nil || n == 0 {
-		return DeviceIdentity{}, false
+	for _, probe := range probes {
+		_ = conn.SetDeadline(time.Now().Add(400 * time.Millisecond))
+		if _, err := conn.Write([]byte(probe)); err != nil {
+			return DeviceIdentity{}, false
+		}
+		n, err := conn.Read(buf)
+		if err == nil && n > 0 {
+			if id, ok := ParseONVIFProbeMatch(ip, string(bytes.TrimSpace(buf[:n]))); ok {
+				return id, true
+			}
+		}
 	}
-	return ParseONVIFProbeMatch(ip, string(bytes.TrimSpace(buf[:n])))
+	return DeviceIdentity{}, false
 }
 
 // ==================== TLS CERTIFICATE INSPECTOR (TCP 443) ====================
@@ -667,11 +703,18 @@ func ParseTLSCertificate(ip string, cert *x509.Certificate) (DeviceIdentity, boo
 		}
 	}
 
-	combined := strings.ToLower(cn + " " + org)
+	combined := strings.ToLower(cn + " " + org + " " + strings.Join(cert.Subject.OrganizationalUnit, " ") + " " + strings.Join(cert.DNSNames, " "))
+	if m := firstSubmatch(hikModelRe, cn+" "+strings.Join(cert.DNSNames, " ")+" "+strings.Join(cert.Subject.OrganizationalUnit, " ")); m != "" {
+		id.Manufacturer = "Hikvision"
+		id.Model = m
+		id.DeviceType = classifyVideoDevice(m, cn+" "+m, false, false, true, false)
+	}
 	switch {
 	case strings.Contains(combined, "hikvision"):
 		id.Manufacturer = "Hikvision"
-		id.DeviceType = "IP Camera"
+		if id.DeviceType == "" {
+			id.DeviceType = "IP Camera"
+		}
 	case strings.Contains(combined, "dahua"):
 		id.Manufacturer = "Dahua"
 		id.DeviceType = "IP Camera"
