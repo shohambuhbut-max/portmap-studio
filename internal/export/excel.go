@@ -3,6 +3,7 @@ package export
 import (
 	"bytes"
 	"fmt"
+	"net"
 	"regexp"
 	"sort"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/xuri/excelize/v2"
 
+	"adviceportmap/internal/fingerprint"
 	"adviceportmap/internal/models"
 	"adviceportmap/internal/oui"
 )
@@ -267,31 +269,52 @@ type macOwner struct {
 	isUplink     bool
 }
 
+type directLinkMatch struct {
+	device        models.ConnectedDevice
+	remoteSwNames []string
+	viaLLDP       bool
+}
+
 type physicalOwnerIndex struct {
 	byMAC          map[string]macOwner
-	switchBaseMACs map[string]string // normMAC -> switchID
+	switchBaseMACs map[string]string          // normMAC -> switchID
+	switchHosts    map[string]string          // hostIP -> switchID
+	switchNames    map[string]string          // switchID -> switch name
+	directLinks    map[string]directLinkMatch // "switchID|portName" -> physical wireless link radio on this port
+	directLinkMACs map[string]string          // normMAC -> switchID owning this wireless link radio
 }
 
 func buildPhysicalOwnerMap(s *models.ScanSummary) *physicalOwnerIndex {
 	idx := &physicalOwnerIndex{
 		byMAC:          make(map[string]macOwner),
 		switchBaseMACs: make(map[string]string),
+		switchHosts:    make(map[string]string),
+		switchNames:    make(map[string]string),
+		directLinks:    make(map[string]directLinkMatch),
+		directLinkMACs: make(map[string]string),
 	}
 	if s == nil {
 		return idx
 	}
+
+	// Pass 0: Index all scanned switches by BaseMAC, Host IP, and ID.
 	for _, sw := range s.Switches {
+		idx.switchNames[sw.ID] = sw.Name
 		if m := oui.NormalizeMAC(sw.BaseMAC); m != "" {
 			idx.switchBaseMACs[m] = sw.ID
 		}
+		if h := strings.TrimSpace(sw.Host); h != "" {
+			idx.switchHosts[h] = sw.ID
+		}
+	}
+
+	// Pass 1: Determine access-port MAC ownership AND claim direct LLDP non-switch wireless link radios.
+	for _, sw := range s.Switches {
 		if !sw.Success {
 			continue
 		}
 		for _, p := range sw.Ports {
 			n := len(p.Devices)
-			if n == 0 {
-				continue
-			}
 			for _, d := range p.Devices {
 				mac := oui.NormalizeMAC(d.MAC)
 				if mac == "" {
@@ -303,9 +326,273 @@ func buildPhysicalOwnerMap(s *models.ScanSummary) *physicalOwnerIndex {
 					idx.byMAC[mac] = cand
 				}
 			}
+
+			// Direct LLDP link radio match on uplink ports (e.g. Ubiquiti Wave Nano 6C:63:F8 or MikroTik CubeG-5ac60ay)
+			if p.IsUplink && p.LLDP != nil && !idx.isScannedSwitchLLDP(sw.ID, p.LLDP) {
+				if dev, ok := idx.matchDirectLLDPLink(p); ok {
+					portKey := sw.ID + "|" + p.Name
+					idx.directLinks[portKey] = directLinkMatch{
+						device:        dev,
+						remoteSwNames: idx.findRemoteSwitchNames(sw.ID, p),
+						viaLLDP:       true,
+					}
+					if dm := oui.NormalizeMAC(dev.MAC); dm != "" {
+						idx.directLinkMACs[dm] = sw.ID
+					}
+				}
+			}
 		}
 	}
+
+	// Pass 2: Assign unclaimed wireless link radios (e.g. MikroTik 192.168.12.95 on a PoE uplink port without LLDP)
+	// globally by highest physical confidence score so each radio appears on its exact local switch port once.
+	type linkCand struct {
+		swIdx   int
+		portKey string
+		p       models.PortInfo
+		dev     models.ConnectedDevice
+		mac     string
+		score   int
+		swName  string
+	}
+	var cands []linkCand
+	for si, sw := range s.Switches {
+		if !sw.Success {
+			continue
+		}
+		for _, p := range sw.Ports {
+			if !p.IsUplink {
+				continue
+			}
+			portKey := sw.ID + "|" + p.Name
+			if _, already := idx.directLinks[portKey]; already {
+				continue
+			}
+			// Skip direct switch-to-switch LLDP cables and unpowered SFP fiber trunks
+			if idx.isScannedSwitchLLDP(sw.ID, p.LLDP) {
+				continue
+			}
+			if p.MediaType == "SFP" && p.PoEWatts == 0 && !p.PoEActive {
+				continue
+			}
+			for _, rawDev := range p.Devices {
+				mac := oui.NormalizeMAC(rawDev.MAC)
+				if mac == "" {
+					continue
+				}
+				if _, isSw := idx.switchBaseMACs[mac]; isSw {
+					continue
+				}
+				if _, claimed := idx.directLinkMACs[mac]; claimed {
+					continue
+				}
+				if owner, ok := idx.byMAC[mac]; ok && !owner.isUplink {
+					continue
+				}
+				dev := enrichDeviceOUI(rawDev)
+				if !isWirelessLinkCandidate(dev, nil) {
+					continue
+				}
+				score := 0
+				if p.PoEWatts > 0 || p.PoEActive {
+					score += 1000
+				}
+				if dist, sameSlash24 := ipv4SameSlash24Distance(sw.Host, dev.PrimaryIP); sameSlash24 {
+					score += 300 + (256 - dist)
+				}
+				if bonus := 200 - len(p.Devices)*2; bonus > 0 {
+					score += bonus
+				}
+				cands = append(cands, linkCand{
+					swIdx:   si,
+					portKey: portKey,
+					p:       p,
+					dev:     dev,
+					mac:     mac,
+					score:   score,
+					swName:  sw.Name,
+				})
+			}
+		}
+	}
+
+	sort.Slice(cands, func(i, j int) bool {
+		if cands[i].score != cands[j].score {
+			return cands[i].score > cands[j].score
+		}
+		if cands[i].swName != cands[j].swName {
+			return cands[i].swName < cands[j].swName
+		}
+		if cands[i].p.PortNumber != cands[j].p.PortNumber {
+			return cands[i].p.PortNumber < cands[j].p.PortNumber
+		}
+		return cands[i].mac < cands[j].mac
+	})
+
+	for _, c := range cands {
+		if _, portTaken := idx.directLinks[c.portKey]; portTaken {
+			continue
+		}
+		if _, macTaken := idx.directLinkMACs[c.mac]; macTaken {
+			continue
+		}
+		swID := s.Switches[c.swIdx].ID
+		idx.directLinks[c.portKey] = directLinkMatch{
+			device:        c.dev,
+			remoteSwNames: idx.findRemoteSwitchNames(swID, c.p),
+			viaLLDP:       false,
+		}
+		idx.directLinkMACs[c.mac] = swID
+	}
+
 	return idx
+}
+
+func (idx *physicalOwnerIndex) isScannedSwitchLLDP(switchID string, n *models.LLDPNeighbor) bool {
+	if n == nil {
+		return false
+	}
+	if cm := oui.NormalizeMAC(n.ChassisID); cm != "" {
+		if otherSw, ok := idx.switchBaseMACs[cm]; ok && otherSw != switchID {
+			return true
+		}
+	}
+	if ip := strings.TrimSpace(n.ManagementIP); ip != "" {
+		if otherSw, ok := idx.switchHosts[ip]; ok && otherSw != switchID {
+			return true
+		}
+	}
+	return false
+}
+
+func (idx *physicalOwnerIndex) matchDirectLLDPLink(p models.PortInfo) (models.ConnectedDevice, bool) {
+	if p.LLDP == nil {
+		return models.ConnectedDevice{}, false
+	}
+	chassisMAC := oui.NormalizeMAC(p.LLDP.ChassisID)
+	mgmtIP := strings.TrimSpace(p.LLDP.ManagementIP)
+
+	var matched *models.ConnectedDevice
+	for i := range p.Devices {
+		dm := oui.NormalizeMAC(p.Devices[i].MAC)
+		if (chassisMAC != "" && dm == chassisMAC) || (mgmtIP != "" && p.Devices[i].PrimaryIP == mgmtIP) {
+			cp := enrichDeviceOUI(p.Devices[i])
+			matched = &cp
+			break
+		}
+	}
+	if matched == nil && (chassisMAC != "" || mgmtIP != "") {
+		cp := enrichDeviceOUI(models.ConnectedDevice{
+			MAC:       chassisMAC,
+			PrimaryIP: mgmtIP,
+			Hostname:  p.LLDP.SystemName,
+		})
+		if mgmtIP != "" {
+			cp.IPs = []string{mgmtIP}
+		}
+		matched = &cp
+	}
+	if matched == nil {
+		return models.ConnectedDevice{}, false
+	}
+	if matched.PrimaryIP == "" && mgmtIP != "" {
+		matched.PrimaryIP = mgmtIP
+		matched.IPs = []string{mgmtIP}
+	}
+	if matched.Hostname == "" && p.LLDP.SystemName != "" && !strings.EqualFold(p.LLDP.SystemName, "MikroTik") {
+		matched.Hostname = p.LLDP.SystemName
+	}
+	if isWirelessLinkCandidate(*matched, p.LLDP) {
+		return *matched, true
+	}
+	// If the uplink port supplies PoE to a direct non-switch LLDP device, still surface it
+	if (p.PoEWatts > 0 || p.PoEActive) && !isSwitchLikeDevice(*matched, p.LLDP) {
+		return *matched, true
+	}
+	return models.ConnectedDevice{}, false
+}
+
+func (idx *physicalOwnerIndex) findRemoteSwitchNames(switchID string, p models.PortInfo) []string {
+	seen := make(map[string]bool)
+	var names []string
+	for _, d := range p.Devices {
+		if otherID, ok := idx.switchBaseMACs[oui.NormalizeMAC(d.MAC)]; ok && otherID != switchID && !seen[otherID] {
+			seen[otherID] = true
+			names = append(names, nonEmpty(idx.switchNames[otherID], d.PrimaryIP))
+		}
+	}
+	sort.Strings(names)
+	return names
+}
+
+func enrichDeviceOUI(d models.ConnectedDevice) models.ConnectedDevice {
+	if d.MAC == "" {
+		return d
+	}
+	if d.Vendor == "" || strings.EqualFold(d.Vendor, "Unknown") {
+		v := oui.Lookup(d.MAC)
+		if v.Vendor != "" && v.Vendor != "Unknown" {
+			d.Vendor = v.Vendor
+		}
+		if d.DeviceHint == "" && v.Hint != "" {
+			d.DeviceHint = v.Hint
+		}
+	}
+	return d
+}
+
+func isWirelessLinkCandidate(d models.ConnectedDevice, lldp *models.LLDPNeighbor) bool {
+	if isSwitchLikeDevice(d, lldp) {
+		return false
+	}
+	hay := strings.ToLower(d.Vendor + " " + d.DeviceHint + " " + d.Model)
+	if lldp != nil {
+		hay += " " + strings.ToLower(lldp.SystemName+" "+lldp.SystemDesc)
+	}
+	for _, kw := range []string{
+		"wireless link", "ubiquiti", "ubnt", "mikrotik", "routeros",
+		"cambium", "siklu", "mimosa", "radwin", "ceragon", "airspan",
+		"airfiber", "airmax", "wave nano", "cubeg", "wireless wire",
+	} {
+		if strings.Contains(hay, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func isSwitchLikeDevice(d models.ConnectedDevice, lldp *models.LLDPNeighbor) bool {
+	ml := strings.ToLower(strings.TrimSpace(d.Model))
+	dl := strings.ToLower(strings.TrimSpace(d.DeviceHint))
+	if strings.HasPrefix(ml, "crs") || strings.HasPrefix(ml, "css") || strings.HasPrefix(ml, "usw") || strings.HasPrefix(ml, "edgeswitch") {
+		return true
+	}
+	if dl == "switch" {
+		return true
+	}
+	if lldp != nil {
+		descL := strings.ToLower(lldp.SystemDesc)
+		if strings.Contains(descL, "switch") && !strings.Contains(descL, "mikrotik") {
+			return true
+		}
+	}
+	return false
+}
+
+func ipv4SameSlash24Distance(a, b string) (int, bool) {
+	ipa := net.ParseIP(strings.TrimSpace(a)).To4()
+	ipb := net.ParseIP(strings.TrimSpace(b)).To4()
+	if ipa == nil || ipb == nil {
+		return 0, false
+	}
+	if ipa[0] != ipb[0] || ipa[1] != ipb[1] || ipa[2] != ipb[2] {
+		return 0, false
+	}
+	diff := int(ipa[3]) - int(ipb[3])
+	if diff < 0 {
+		diff = -diff
+	}
+	return diff, true
 }
 
 func isBetterPhysicalOwner(cand, prev macOwner) bool {
@@ -328,6 +615,10 @@ func (idx *physicalOwnerIndex) isRemoteTransitDevice(switchID string, p models.P
 	}
 	// Never list another scanned switch's own MAC as a connected device on a link/multi-MAC port
 	if otherSw, isSw := idx.switchBaseMACs[mac]; isSw && otherSw != switchID && (p.IsUplink || len(p.Devices) > 1) {
+		return true
+	}
+	// Never duplicate a wireless link radio onto remote switches that only see it across a link
+	if linkSw, isLink := idx.directLinkMACs[mac]; isLink && linkSw != switchID && (p.IsUplink || len(p.Devices) > 1) {
 		return true
 	}
 	owner, ok := idx.byMAC[mac]
@@ -510,7 +801,8 @@ func writeSwitchSection(f *excelize.File, sheet string, row int, sw models.Switc
 		lldpNote := formatLLDPNote(p.LLDP)
 
 		// Empty / unused port
-		if len(p.Devices) == 0 {
+		_, hasDirectLink := owners.directLinks[sw.ID+"|"+p.Name]
+		if len(p.Devices) == 0 && !hasDirectLink {
 			if !opts.IncludeEmptyPorts {
 				continue
 			}
@@ -524,10 +816,67 @@ func writeSwitchSection(f *excelize.File, sheet string, row int, sw models.Switc
 			continue
 		}
 
-		// Uplink / Link Port Handling:
-		// By default (IncludeUplinks=false && IncludeUplinkMACs=false), hide uplink transit ports so each switch
-		// section ONLY lists devices physically connected to that switch (no blue remote-site clutter).
+		// Uplink / Wireless Link Port Handling:
+		// 1) If a physical wireless link radio (Ubiquiti Wave Nano, MikroTik CubeG, Cambium, Siklu, etc.)
+		//    is physically plugged into this switch port, ALWAYS show that link device as a normal row
+		//    (even when pure switch-to-switch uplinks are hidden!).
+		// 2) Pure switch-to-switch uplinks (no link radio in between) stay hidden by default when
+		//    IncludeUplinks=false && IncludeUplinkMACs=false.
 		if p.IsUplink {
+			if dl, hasLink := owners.directLinks[sw.ID+"|"+p.Name]; hasLink && !opts.IncludeUplinkMACs {
+				baseSt := st.cell
+				monoSt := st.cellMono
+				if rowIdx%2 == 1 {
+					baseSt = st.cellAlt
+					monoSt = st.cellMonoAlt
+				}
+				d := dl.device
+				ipStr := d.PrimaryIP
+				if len(d.IPs) > 1 {
+					ipStr = strings.Join(d.IPs, ", ")
+				}
+				unmatched := ipStr == ""
+				if unmatched {
+					ipStr = "Unmatched"
+				}
+				devLabel, mfgLabel, modelLabel := deriveLinkDeviceColumns(p, d, dl.viaLLDP)
+				dUser, dPass := resolveCredsForRow(classifyCredCategory(devLabel, mfgLabel, modelLabel), "", opts.Credentials)
+				var noteParts []string
+				if p.Description != "" && !isGenericPortAlias(p.Description) && !strings.EqualFold(p.Description, devLabel) {
+					noteParts = append(noteParts, p.Description)
+				}
+				if d.Hostname != "" && !strings.EqualFold(d.Hostname, devLabel) && !strings.EqualFold(d.Hostname, modelLabel) && !strings.EqualFold(d.Hostname, "MikroTik") {
+					noteParts = append(noteParts, d.Hostname)
+				}
+				if len(dl.remoteSwNames) == 1 {
+					noteParts = append(noteParts, "Link -> "+dl.remoteSwNames[0])
+				} else if len(dl.remoteSwNames) > 1 {
+					noteParts = append(noteParts, fmt.Sprintf("Link -> %s (+%d sw)", dl.remoteSwNames[0], len(dl.remoteSwNames)-1))
+				}
+				if dl.viaLLDP && lldpNote != "" {
+					noteParts = append(noteParts, lldpNote)
+				}
+				if len(p.Devices) > 1 {
+					noteParts = append(noteParts, fmt.Sprintf("%d MACs", len(p.Devices)))
+				}
+				vals := []string{
+					portLabel,
+					ipStr,
+					devLabel,
+					dUser,
+					dPass,
+					mfgLabel,
+					modelLabel,
+					d.MAC,
+					speedPoe,
+					strings.Join(noteParts, " | "),
+				}
+				writeSectionRow(f, sheet, row, vals, baseSt, monoSt, false, unmatched, st)
+				row++
+				rowIdx++
+				continue
+			}
+
 			if !opts.IncludeUplinks && !opts.IncludeUplinkMACs {
 				continue
 			}
@@ -675,15 +1024,37 @@ func resolveUplinkSummary(p models.PortInfo) (ip, device, mfg, model, mac string
 		}
 		if m := oui.NormalizeMAC(p.LLDP.ChassisID); m != "" {
 			mac = m
-			v := oui.Lookup(m)
-			mfg = cleanVendorName(v.Vendor)
+			// Look up exact direct LLDP neighbor in p.Devices before falling back to arbitrary devices
+			for _, raw := range p.Devices {
+				if oui.NormalizeMAC(raw.MAC) == m {
+					d := enrichDeviceOUI(raw)
+					if ip == "" && d.PrimaryIP != "" {
+						ip = d.PrimaryIP
+					}
+					if mfg == "" {
+						mfg = cleanVendorName(d.Vendor)
+					}
+					if model == "" && d.Model != "" {
+						model = d.Model
+					}
+					if device == "Uplink" && d.Hostname != "" {
+						device = "Uplink -> " + d.Hostname
+					}
+					break
+				}
+			}
+			if mfg == "" {
+				v := oui.Lookup(m)
+				mfg = cleanVendorName(v.Vendor)
+			}
 		}
-		if p.LLDP.SystemDesc != "" {
+		if model == "" && p.LLDP.SystemDesc != "" {
 			model = extractShortModelFromDesc(p.LLDP.SystemDesc)
 		}
 	}
 	if ip == "" && len(p.Devices) > 0 {
-		for _, d := range p.Devices {
+		for _, raw := range p.Devices {
+			d := enrichDeviceOUI(raw)
 			if d.PrimaryIP != "" && (strings.Contains(strings.ToLower(d.DeviceHint), "switch") || strings.Contains(strings.ToLower(d.DeviceHint), "router") || strings.Contains(strings.ToLower(d.DeviceHint), "firewall")) {
 				ip = d.PrimaryIP
 				mac = d.MAC
@@ -704,7 +1075,43 @@ func resolveUplinkSummary(p models.PortInfo) (ip, device, mfg, model, mac string
 	return ip, device, mfg, model, mac
 }
 
-func deriveDeviceColumns(p models.PortInfo, d models.ConnectedDevice) (device, mfg, model string) {
+func deriveLinkDeviceColumns(p models.PortInfo, raw models.ConnectedDevice, viaLLDP bool) (device, mfg, model string) {
+	d := enrichDeviceOUI(raw)
+	mfg = cleanVendorName(d.Vendor)
+	model = strings.TrimSpace(d.Model)
+	if model == "" && viaLLDP && p.LLDP != nil && p.LLDP.SystemDesc != "" {
+		model = extractShortModelFromDesc(p.LLDP.SystemDesc)
+	}
+	if strings.Contains(strings.ToLower(model), "mikrotik") || strings.Contains(strings.ToLower(model), "routeros ") {
+		if cm := fingerprint.CleanMikroTikModel(model); cm != "" {
+			model = cm
+		}
+	}
+	if mfg == "" && viaLLDP && p.LLDP != nil {
+		dl := strings.ToLower(p.LLDP.SystemDesc + " " + p.LLDP.SystemName)
+		switch {
+		case strings.Contains(dl, "mikrotik") || strings.Contains(dl, "routeros"):
+			mfg = "MikroTik"
+		case strings.Contains(dl, "ubiquiti") || strings.Contains(dl, "ubnt") || strings.Contains(dl, "airos") || strings.Contains(dl, "wave"):
+			mfg = "Ubiquiti"
+		}
+	}
+
+	if p.Description != "" && !isGenericPortAlias(p.Description) {
+		device = p.Description
+	} else if strings.EqualFold(mfg, "MikroTik") && model != "" && !fingerprint.IsMikroTikWirelessModel(model) &&
+		(strings.HasPrefix(strings.ToLower(model), "rb4") || strings.HasPrefix(strings.ToLower(model), "ccr") || strings.HasPrefix(strings.ToLower(model), "hex")) {
+		device = "Router"
+	} else if d.DeviceHint != "" && !strings.EqualFold(d.DeviceHint, "Router") && !strings.EqualFold(d.DeviceHint, "Router / Switch") && !strings.EqualFold(d.DeviceHint, "Ubiquiti Device") {
+		device = d.DeviceHint
+	} else {
+		device = "Wireless Link"
+	}
+	return device, mfg, model
+}
+
+func deriveDeviceColumns(p models.PortInfo, raw models.ConnectedDevice) (device, mfg, model string) {
+	d := enrichDeviceOUI(raw)
 	mfg = cleanVendorName(d.Vendor)
 	model = strings.TrimSpace(d.Model)
 
@@ -723,7 +1130,7 @@ func deriveDeviceColumns(p models.PortInfo, d models.ConnectedDevice) (device, m
 			device = d.DeviceHint
 		case d.Hostname != "":
 			device = d.Hostname
-		case p.LLDP != nil && p.LLDP.SystemName != "":
+		case p.LLDP != nil && p.LLDP.SystemName != "" && (oui.NormalizeMAC(p.LLDP.ChassisID) == "" || oui.NormalizeMAC(p.LLDP.ChassisID) == oui.NormalizeMAC(d.MAC)):
 			device = p.LLDP.SystemName
 		default:
 			device = "Device"
@@ -731,7 +1138,15 @@ func deriveDeviceColumns(p models.PortInfo, d models.ConnectedDevice) (device, m
 	}
 
 	if model == "" && p.LLDP != nil && p.LLDP.SystemDesc != "" {
-		model = extractShortModelFromDesc(p.LLDP.SystemDesc)
+		cm := oui.NormalizeMAC(p.LLDP.ChassisID)
+		if cm == "" || cm == oui.NormalizeMAC(d.MAC) {
+			model = extractShortModelFromDesc(p.LLDP.SystemDesc)
+		}
+	}
+	if strings.Contains(strings.ToLower(model), "mikrotik") || strings.Contains(strings.ToLower(model), "routeros ") {
+		if cm := fingerprint.CleanMikroTikModel(model); cm != "" {
+			model = cm
+		}
 	}
 	return device, mfg, model
 }
@@ -767,27 +1182,41 @@ func cleanSwitchModel(model, mfg string) string {
 			m = strings.TrimSpace(strings.TrimPrefix(m, pref))
 		}
 	}
+	if !isCleanMetaVal(m) {
+		return ""
+	}
 	return m
 }
 
 func extractShortModelFromDesc(desc string) string {
 	d := strings.TrimSpace(strings.Split(desc, ",")[0])
+	dl := strings.ToLower(d)
+	if strings.Contains(dl, "mikrotik") || strings.Contains(dl, "routeros ") {
+		if cm := fingerprint.CleanMikroTikModel(d); cm != "" {
+			d = cm
+		}
+	}
 	if len(d) > 48 {
 		d = d[:48]
 	}
 	return d
 }
 
+func isCleanMetaVal(v string) bool {
+	t := strings.TrimSpace(v)
+	return t != "" && t != "<nil>" && !strings.EqualFold(t, "nil")
+}
+
 func buildSwitchNotes(sw models.SwitchResult) string {
 	var parts []string
-	if sw.Firmware != "" {
-		parts = append(parts, "FW "+sw.Firmware)
+	if isCleanMetaVal(sw.Firmware) {
+		parts = append(parts, "FW "+strings.TrimSpace(sw.Firmware))
 	}
-	if sw.SerialNumber != "" {
-		parts = append(parts, "SN "+sw.SerialNumber)
+	if isCleanMetaVal(sw.SerialNumber) {
+		parts = append(parts, "SN "+strings.TrimSpace(sw.SerialNumber))
 	}
-	if sw.Uptime != "" {
-		parts = append(parts, "Up "+sw.Uptime)
+	if isCleanMetaVal(sw.Uptime) {
+		parts = append(parts, "Up "+strings.TrimSpace(sw.Uptime))
 	}
 	return strings.Join(parts, " | ")
 }

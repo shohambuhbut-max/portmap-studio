@@ -324,12 +324,45 @@ func RunScan(ctx context.Context, req models.ScanRequest, sink ProgressSink) *mo
 	if opts.FingerprintDevices {
 		var probeIPs []string
 		seenProbe := make(map[string]bool)
+		switchHostSet := make(map[string]bool, len(summary.Switches))
+		switchMACSet := make(map[string]bool, len(summary.Switches))
+		for _, sw := range summary.Switches {
+			if sw.Host != "" {
+				switchHostSet[sw.Host] = true
+			}
+			if bm := oui.NormalizeMAC(sw.BaseMAC); bm != "" {
+				switchMACSet[bm] = true
+			}
+		}
 		for _, sw := range summary.Switches {
 			if !sw.Success {
 				continue
 			}
 			for _, p := range sw.Ports {
 				if p.IsUplink {
+					// On uplink/link ports, skip probing bulk transit traffic behind the link,
+					// but DO probe the direct physical wireless link radio (LLDP neighbor or
+					// Ubiquiti/MikroTik/Cambium/Siklu radio) so Wave Nano & MikroTik links get identified.
+					chassisMAC := ""
+					if p.LLDP != nil {
+						chassisMAC = oui.NormalizeMAC(p.LLDP.ChassisID)
+						if p.LLDP.ManagementIP != "" && !switchHostSet[p.LLDP.ManagementIP] && !seenProbe[p.LLDP.ManagementIP] {
+							if chassisMAC == "" || !switchMACSet[chassisMAC] {
+								seenProbe[p.LLDP.ManagementIP] = true
+								probeIPs = append(probeIPs, p.LLDP.ManagementIP)
+							}
+						}
+					}
+					for _, d := range p.Devices {
+						if d.PrimaryIP == "" || switchHostSet[d.PrimaryIP] || switchMACSet[oui.NormalizeMAC(d.MAC)] || seenProbe[d.PrimaryIP] {
+							continue
+						}
+						isDirectLLDP := chassisMAC != "" && oui.NormalizeMAC(d.MAC) == chassisMAC
+						if (isDirectLLDP || isLikelyWirelessLinkDevice(d)) && (d.Model == "" || d.Hostname == "") {
+							seenProbe[d.PrimaryIP] = true
+							probeIPs = append(probeIPs, d.PrimaryIP)
+						}
+					}
 					continue
 				}
 				for _, d := range p.Devices {
@@ -341,16 +374,16 @@ func RunScan(ctx context.Context, req models.ScanRequest, sink ProgressSink) *mo
 			}
 		}
 		if len(probeIPs) > 0 {
-			emitProgress(sink, 95, fmt.Sprintf("Identifying %d access device(s) via NetBIOS/mDNS/HTTP/TLS/SNMP", len(probeIPs)))
+			emitProgress(sink, 95, fmt.Sprintf("Identifying %d device(s) via NetBIOS/mDNS/UBNT/HTTP/TLS/SNMP", len(probeIPs)))
 			probed := fingerprint.ProbeHosts(ctx, probeIPs, fpStore)
 			if probed > 0 {
 				emitLog(sink, "ok", fmt.Sprintf("Auto-identified %d additional device name/model(s)", probed))
-				// Apply newly probed identities back to access-port devices
+				// Apply newly probed identities back to all port devices (including wireless link radios)
 				for si := range summary.Switches {
 					for pi := range summary.Switches[si].Ports {
 						p := &summary.Switches[si].Ports[pi]
 						for di := range p.Devices {
-							applyFingerprintToDevice(&p.Devices[di], p.LLDP, fpStore)
+							applyFingerprintToDevice(&p.Devices[di], p.LLDP, p.IsUplink || len(p.Devices) > 1, fpStore)
 						}
 					}
 				}
@@ -638,7 +671,6 @@ func assemblePorts(raw *RawSwitchData, arpStore *discovery.ARPStore, fpStore *fi
 			MatchSrc:   matchSrc,
 			DeviceHint: vInfo.Hint,
 		}
-		applyFingerprintToDevice(&dev, ports[pIdx].LLDP, fpStore)
 		ports[pIdx].Devices = append(ports[pIdx].Devices, dev)
 	}
 
@@ -682,6 +714,12 @@ func assemblePorts(raw *RawSwitchData, arpStore *discovery.ARPStore, fpStore *fi
 				}
 			}
 		}
+
+		// Apply multicast/OUI/LLDP fingerprints now that uplink & device counts are known
+		isMulti := p.IsUplink || len(p.Devices) > 1
+		for di := range p.Devices {
+			applyFingerprintToDevice(&p.Devices[di], p.LLDP, isMulti, fpStore)
+		}
 	}
 
 	sort.Slice(ports, func(i, j int) bool {
@@ -700,7 +738,17 @@ func assemblePorts(raw *RawSwitchData, arpStore *discovery.ARPStore, fpStore *fi
 	return ports
 }
 
-func applyFingerprintToDevice(d *models.ConnectedDevice, lldp *models.LLDPNeighbor, fpStore *fingerprint.Store) {
+func isLikelyWirelessLinkDevice(d models.ConnectedDevice) bool {
+	hay := strings.ToLower(d.Vendor + " " + d.DeviceHint + " " + d.Model)
+	for _, kw := range []string{"wireless link", "ubiquiti", "ubnt", "mikrotik", "cambium", "siklu", "mimosa", "radwin", "ceragon", "airfiber", "wave nano", "cubeg"} {
+		if strings.Contains(hay, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func applyFingerprintToDevice(d *models.ConnectedDevice, lldp *models.LLDPNeighbor, isMultiMAC bool, fpStore *fingerprint.Store) {
 	if fpStore != nil {
 		if id, ok := fpStore.Lookup(d.PrimaryIP, d.MAC); ok {
 			if id.Manufacturer != "" && (d.Vendor == "" || d.Vendor == "Unknown" ||
@@ -718,10 +766,12 @@ func applyFingerprintToDevice(d *models.ConnectedDevice, lldp *models.LLDPNeighb
 				id.Manufacturer == "MikroTik") {
 				d.Vendor = id.Manufacturer
 			}
-			if id.Model != "" && (d.Model == "" || d.Model == "ADAM-6000") {
+			if id.Model != "" && !strings.EqualFold(id.Model, "RouterOS") && (d.Model == "" || d.Model == "ADAM-6000" || strings.EqualFold(d.Model, "RouterOS")) {
+				d.Model = id.Model
+			} else if id.Model != "" && d.Model == "" {
 				d.Model = id.Model
 			}
-			if id.DeviceType != "" {
+			if id.DeviceType != "" && !(d.DeviceHint == "Wireless Link" && (id.DeviceType == "Router" || id.DeviceType == "Ubiquiti Device")) {
 				d.DeviceHint = id.DeviceType
 			}
 			if d.Hostname == "" && id.FriendlyName != "" && !strings.EqualFold(id.FriendlyName, id.Model) && !strings.Contains(strings.ToLower(id.FriendlyName), "hikvision ") {
@@ -738,29 +788,68 @@ func applyFingerprintToDevice(d *models.ConnectedDevice, lldp *models.LLDPNeighb
 			d.DeviceHint = role
 		}
 	}
-	// Enrich from LLDP SystemDesc (e.g. "AXIS C1310-E Mk II Network Horn Speaker, ...")
-	if lldp != nil && lldp.SystemDesc != "" {
+	// Enrich from LLDP (only when LLDP matches this exact device MAC/IP, or on a single-device access port)
+	if lldp != nil {
 		chassisMAC := oui.NormalizeMAC(lldp.ChassisID)
-		if chassisMAC == "" || chassisMAC == d.MAC {
-			desc := strings.TrimSpace(strings.Split(lldp.SystemDesc, ",")[0])
-			dl := strings.ToLower(desc)
-			if strings.HasPrefix(dl, "axis ") {
-				d.Vendor = "Axis"
-				if d.Model == "" {
-					d.Model = desc
-				}
-				if strings.Contains(dl, "speaker") || strings.Contains(dl, "horn") {
-					d.DeviceHint = "Network Horn Speaker"
-				} else if strings.Contains(dl, "intercom") {
-					d.DeviceHint = "Intercom"
-				}
-				if d.FingerprintSrc == "" {
-					d.FingerprintSrc = "lldp"
-				}
-			} else if d.Model == "" && len(desc) <= 48 {
-				d.Model = desc
-				if d.FingerprintSrc == "" {
-					d.FingerprintSrc = "lldp"
+		lldpMatches := (chassisMAC != "" && chassisMAC == d.MAC) ||
+			(lldp.ManagementIP != "" && d.PrimaryIP != "" && lldp.ManagementIP == d.PrimaryIP) ||
+			(chassisMAC == "" && !isMultiMAC)
+		if lldpMatches {
+			if d.Hostname == "" && lldp.SystemName != "" && !strings.EqualFold(lldp.SystemName, "MikroTik") {
+				d.Hostname = lldp.SystemName
+			}
+			if lldp.SystemDesc != "" {
+				desc := strings.TrimSpace(strings.Split(lldp.SystemDesc, ",")[0])
+				dl := strings.ToLower(desc)
+				switch {
+				case strings.HasPrefix(dl, "axis "):
+					d.Vendor = "Axis"
+					if d.Model == "" {
+						d.Model = desc
+					}
+					if strings.Contains(dl, "speaker") || strings.Contains(dl, "horn") {
+						d.DeviceHint = "Network Horn Speaker"
+					} else if strings.Contains(dl, "intercom") {
+						d.DeviceHint = "Intercom"
+					}
+					if d.FingerprintSrc == "" {
+						d.FingerprintSrc = "lldp"
+					}
+				case strings.Contains(dl, "mikrotik") || strings.Contains(dl, "routeros"):
+					d.Vendor = "MikroTik"
+					cleanModel := fingerprint.CleanMikroTikModel(lldp.SystemDesc)
+					if cleanModel != "" && (d.Model == "" || strings.EqualFold(d.Model, "RouterOS")) {
+						d.Model = cleanModel
+					}
+					ml := strings.ToLower(cleanModel)
+					if strings.HasPrefix(ml, "crs") || strings.HasPrefix(ml, "css") {
+						d.DeviceHint = "Switch"
+					} else if fingerprint.IsMikroTikWirelessModel(cleanModel) {
+						d.DeviceHint = "Wireless Link"
+					} else if d.DeviceHint == "" {
+						d.DeviceHint = "Router"
+					}
+					if d.FingerprintSrc == "" {
+						d.FingerprintSrc = "lldp"
+					}
+				case strings.Contains(dl, "ubiquiti") || strings.Contains(dl, "ubnt") || strings.Contains(dl, "airos") || strings.Contains(dl, "wave") || strings.Contains(dl, "airfiber") || strings.Contains(dl, "airmax"):
+					d.Vendor = "Ubiquiti"
+					if d.Model == "" && len(desc) <= 48 {
+						d.Model = desc
+					}
+					if strings.Contains(dl, "wave") || strings.Contains(dl, "nano") || strings.Contains(dl, "beam") || strings.Contains(dl, "airmax") || strings.Contains(dl, "airfiber") || strings.Contains(dl, "airos") || strings.Contains(dl, "ltu") {
+						d.DeviceHint = "Wireless Link"
+					}
+					if d.FingerprintSrc == "" {
+						d.FingerprintSrc = "lldp"
+					}
+				default:
+					if d.Model == "" && len(desc) <= 48 {
+						d.Model = desc
+						if d.FingerprintSrc == "" {
+							d.FingerprintSrc = "lldp"
+						}
+					}
 				}
 			}
 		}

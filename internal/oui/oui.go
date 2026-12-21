@@ -244,10 +244,12 @@ var db = map[string]VendorInfo{
 	"74:AC:B9": {"Ubiquiti Networks", "Access Point"},
 	"E4:38:83": {"Ubiquiti Networks", "Access Point"},
 	"00:27:22": {"Ubiquiti Networks", "Wireless Link"},
+	"6C:63:F8": {"Ubiquiti Networks", "Wireless Link"},
 	"D0:21:F9": {"Ubiquiti Networks", "Wireless Link"},
 	"00:04:56": {"Cambium Networks", "Wireless Link"},
 	"58:C1:7A": {"Cambium Networks", "Wireless Link"},
 	"00:24:A4": {"Siklu", "Wireless Link"},
+	"C4:B2:5B": {"Ruijie Networks", "Switch / Router"},
 	"D0:EA:11": {"MikroTik", "Router"},
 	"08:55:31": {"MikroTik", "Router"},
 	"48:A9:8A": {"MikroTik", "Router"},
@@ -281,6 +283,7 @@ var db = map[string]VendorInfo{
 
 	// Workstations / Laptops / Printers / NAS / IoT
 	"10:FF:E0": {"Gigabyte", "Client PC / Server"},
+	"30:56:0F": {"Gigabyte", "Client PC / Server"},
 	"D8:5E:D3": {"Gigabyte", "Client PC / Server"},
 	"28:D2:44": {"Lenovo", "Workstation"},
 	"54:EE:75": {"Lenovo", "Workstation"},

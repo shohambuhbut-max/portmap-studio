@@ -244,14 +244,17 @@ func probeMDNSName(ctx context.Context, ip string) string {
 
 // ==================== UBIQUITI DISCOVERY PROTOCOL (UDP 10001) ====================
 
-var ubntProbe = []byte{0x01, 0x00, 0x00, 0x00}
+var (
+	ubntProbe   = []byte{0x01, 0x00, 0x00, 0x00}
+	ubntProbeV2 = []byte{0x02, 0x08, 0x00, 0x00}
+)
 
-// ParseUbiquitiPacket parses a Ubiquiti V1 discovery response TLV payload.
+// ParseUbiquitiPacket parses a Ubiquiti V1 or V2 discovery response TLV payload.
 func ParseUbiquitiPacket(senderIP string, data []byte) (DeviceIdentity, bool) {
-	if len(data) < 8 || data[0] != 0x01 {
+	if len(data) < 8 || (data[0] != 0x01 && data[0] != 0x02) {
 		return DeviceIdentity{}, false
 	}
-	var mac, ip, hostname, shortModel, fullModel, fw string
+	var mac, ip, hostname, shortModel, mktModel, fullModel, fw string
 	pos := 4
 	for pos+3 <= len(data) {
 		tlvType := data[pos]
@@ -283,12 +286,17 @@ func ParseUbiquitiPacket(senderIP string, data []byte) (DeviceIdentity, bool) {
 			hostname = sanitizePrintable(string(val))
 		case 0x0C: // Short platform/model
 			shortModel = sanitizePrintable(string(val))
-		case 0x14: // Full model name (e.g. "NanoBeam 5AC Gen2")
+		case 0x14: // Full model name (e.g. "NanoBeam 5AC Gen2", "Wave Nano")
 			fullModel = sanitizePrintable(string(val))
+		case 0x15: // Marketing / product model (e.g. "Wave-Nano", "UAP-AC-Pro")
+			mktModel = sanitizePrintable(string(val))
 		}
 	}
 
 	model := fullModel
+	if model == "" {
+		model = mktModel
+	}
 	if model == "" {
 		model = shortModel
 	}
@@ -300,11 +308,14 @@ func ParseUbiquitiPacket(senderIP string, data []byte) (DeviceIdentity, bool) {
 	}
 
 	devType := "Ubiquiti Device"
-	ml := strings.ToLower(model + " " + shortModel + " " + hostname)
+	ml := strings.ToLower(model + " " + mktModel + " " + shortModel + " " + hostname)
 	switch {
-	case strings.Contains(ml, "beam") || strings.Contains(ml, "nanostation") || strings.Contains(ml, "airfiber") ||
-		strings.Contains(ml, "airmax") || strings.Contains(ml, "rocket") || strings.Contains(ml, "bullet") ||
-		strings.Contains(ml, "prism") || strings.Contains(ml, "gigabeam") || strings.Contains(ml, "link"):
+	case strings.Contains(ml, "wave") || strings.Contains(ml, "nano") || strings.Contains(ml, "beam") ||
+		strings.Contains(ml, "airfiber") || strings.Contains(ml, "airmax") || strings.Contains(ml, "rocket") ||
+		strings.Contains(ml, "bullet") || strings.Contains(ml, "prism") || strings.Contains(ml, "ltu") ||
+		strings.Contains(ml, "af60") || strings.Contains(ml, "af5") || strings.Contains(ml, "af24") ||
+		strings.Contains(ml, "loco") || strings.Contains(ml, "pbe") || strings.Contains(ml, "lbe") ||
+		strings.Contains(ml, "link"):
 		devType = "Wireless Link"
 	case strings.Contains(ml, "usw") || strings.Contains(ml, "edgeswitch") || strings.Contains(ml, "switch"):
 		devType = "Switch"
@@ -335,6 +346,7 @@ func probeUbiquitiOnIface(ctx context.Context, localIP net.IP, store *Store, add
 	}
 	defer conn.Close()
 	_, _ = conn.WriteToUDP(ubntProbe, &net.UDPAddr{IP: net.IPv4bcast, Port: 10001})
+	_, _ = conn.WriteToUDP(ubntProbeV2, &net.UDPAddr{IP: net.IPv4bcast, Port: 10001})
 	_ = conn.SetReadDeadline(time.Now().Add(1400 * time.Millisecond))
 	buf := make([]byte, 4096)
 	for {
@@ -364,16 +376,20 @@ func probeUbiquitiUnicast(ctx context.Context, ip string) (DeviceIdentity, bool)
 		return DeviceIdentity{}, false
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(350 * time.Millisecond))
-	if _, err := conn.Write(ubntProbe); err != nil {
-		return DeviceIdentity{}, false
-	}
 	buf := make([]byte, 2048)
-	n, err := conn.Read(buf)
-	if err != nil || n < 8 {
-		return DeviceIdentity{}, false
+	for _, probe := range [][]byte{ubntProbe, ubntProbeV2} {
+		_ = conn.SetDeadline(time.Now().Add(350 * time.Millisecond))
+		if _, err := conn.Write(probe); err != nil {
+			return DeviceIdentity{}, false
+		}
+		n, err := conn.Read(buf)
+		if err == nil && n >= 8 {
+			if id, ok := ParseUbiquitiPacket(ip, buf[:n]); ok {
+				return id, true
+			}
+		}
 	}
-	return ParseUbiquitiPacket(ip, buf[:n])
+	return DeviceIdentity{}, false
 }
 
 // ==================== MIKROTIK MNDP DISCOVERY (UDP 5678) ====================
@@ -428,7 +444,7 @@ func ParseMNDPPacket(senderIP string, data []byte) (DeviceIdentity, bool) {
 	bl := strings.ToLower(board)
 	if strings.HasPrefix(bl, "crs") || strings.HasPrefix(bl, "css") {
 		devType = "Switch"
-	} else if strings.Contains(bl, "cap") || strings.Contains(bl, "wap") || strings.Contains(bl, "sxt") || strings.Contains(bl, "lhg") || strings.Contains(bl, "disc") {
+	} else if IsMikroTikWirelessModel(board) {
 		devType = "Wireless Link"
 	}
 	return DeviceIdentity{

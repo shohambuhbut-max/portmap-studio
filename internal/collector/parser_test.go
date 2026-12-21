@@ -3,6 +3,9 @@ package collector
 import (
 	"testing"
 
+	"github.com/gosnmp/gosnmp"
+
+	"adviceportmap/internal/models"
 	"adviceportmap/internal/oui"
 )
 
@@ -107,5 +110,44 @@ Gi1/0/3   auto   off        0.0W    n/a                 n/a   30.0
 
 	if v := oui.Lookup("44:19:B6:22:01:02"); v.Vendor != "Hikvision" {
 		t.Errorf("expected Hikvision vendor, got %+v", v)
+	}
+	if v := oui.Lookup("6C:63:F8:AC:59:5F"); v.Vendor != "Ubiquiti Networks" || v.Hint != "Wireless Link" {
+		t.Errorf("expected Ubiquiti Wireless Link for 6C:63:F8, got %+v", v)
+	}
+	if v := oui.Lookup("30:56:0F:11:22:33"); v.Vendor != "Gigabyte" {
+		t.Errorf("expected Gigabyte for 30:56:0F, got %+v", v)
+	}
+	if v := oui.Lookup("C4:B2:5B:11:22:33"); v.Vendor != "Ruijie Networks" {
+		t.Errorf("expected Ruijie Networks for C4:B2:5B, got %+v", v)
+	}
+}
+
+func TestPDUStringNilAndMikroTikLLDP(t *testing.T) {
+	if got := pduString(gosnmp.SnmpPDU{Type: gosnmp.NoSuchObject, Value: nil}); got != "" {
+		t.Fatalf("expected empty string for NoSuchObject, got %q", got)
+	}
+	if got := pduString(gosnmp.SnmpPDU{Type: gosnmp.NoSuchInstance, Value: nil}); got != "" {
+		t.Fatalf("expected empty string for NoSuchInstance, got %q", got)
+	}
+	if got := pduString(gosnmp.SnmpPDU{Type: gosnmp.OctetString, Value: []byte("GIS8UP2X360")}); got != "GIS8UP2X360" {
+		t.Fatalf("expected GIS8UP2X360, got %q", got)
+	}
+
+	lldp := &models.LLDPNeighbor{
+		ChassisID:    "D0:EA:11:AA:BB:77",
+		SystemName:   "MikroTik",
+		SystemDesc:   "MikroTik RouterOS 6.49.19 (stable) RB CubeG-5ac60ay",
+		ManagementIP: "192.168.12.77",
+	}
+	dev := models.ConnectedDevice{MAC: "D0:EA:11:AA:BB:77", PrimaryIP: "192.168.12.77", Vendor: "MikroTik", DeviceHint: "Router"}
+	applyFingerprintToDevice(&dev, lldp, true, nil)
+	if dev.Model != "RB CubeG-5ac60ay" || dev.DeviceHint != "Wireless Link" {
+		t.Fatalf("expected RB CubeG-5ac60ay / Wireless Link, got %+v", dev)
+	}
+	// Unrelated transit device on same uplink port must NOT inherit MikroTik LLDP model
+	other := models.ConnectedDevice{MAC: "84:94:59:00:00:11", PrimaryIP: "192.168.12.11", Vendor: "Hikvision", DeviceHint: "IP Camera"}
+	applyFingerprintToDevice(&other, lldp, true, nil)
+	if other.Model != "" || other.Vendor != "Hikvision" {
+		t.Fatalf("LLDP leaked onto unrelated transit device: %+v", other)
 	}
 }

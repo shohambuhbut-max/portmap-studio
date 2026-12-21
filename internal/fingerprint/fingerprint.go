@@ -102,12 +102,20 @@ func mergeIdentity(cur, incoming DeviceIdentity) DeviceIdentity {
 	if cur.Manufacturer == "" && incoming.Manufacturer != "" {
 		cur.Manufacturer = incoming.Manufacturer
 	}
-	// Prefer a more specific model (e.g. ONVIF "DS-2DF8242I5X-AELW" or HTTP "ADAM-6060") over generic
-	if incoming.Model != "" && (cur.Model == "" || cur.Model == "ADAM-6000" || len(incoming.Model) > len(cur.Model) && cur.Source != "onvif") {
+	// Prefer a more specific model (e.g. ONVIF "DS-2DF8242I5X-AELW" or MNDP "RB CubeG-5ac60ay") over generic
+	if incoming.Model != "" && !strings.EqualFold(incoming.Model, "RouterOS") {
+		if cur.Model == "" || cur.Model == "ADAM-6000" || strings.EqualFold(cur.Model, "RouterOS") || (len(incoming.Model) > len(cur.Model) && cur.Source != "onvif") {
+			cur.Model = incoming.Model
+		}
+	} else if incoming.Model != "" && cur.Model == "" {
 		cur.Model = incoming.Model
 	}
-	if incoming.DeviceType != "" && (cur.DeviceType == "" || cur.DeviceType == "IP Camera" && incoming.DeviceType != "IP Camera") {
-		cur.DeviceType = incoming.DeviceType
+	if incoming.DeviceType != "" {
+		if cur.DeviceType == "" ||
+			(cur.DeviceType == "IP Camera" && incoming.DeviceType != "IP Camera") ||
+			((cur.DeviceType == "Router" || cur.DeviceType == "Ubiquiti Device") && incoming.DeviceType == "Wireless Link") {
+			cur.DeviceType = incoming.DeviceType
+		}
 	}
 	if cur.FriendlyName == "" && cleanGenericWord(incoming.FriendlyName) != "" {
 		cur.FriendlyName = cleanGenericWord(incoming.FriendlyName)
@@ -732,12 +740,17 @@ func ParseHTTPFingerprint(ip, serverHdr, authHdr, body string) (DeviceIdentity, 
 		return DeviceIdentity{IP: ip, Manufacturer: "Synology", DeviceType: "NAS / Storage", FriendlyName: cleanGenericWord(title), Source: "http"}, true
 	case strings.Contains(bodyL, "qnap") || strings.Contains(strings.ToLower(title), "qnap"):
 		return DeviceIdentity{IP: ip, Manufacturer: "QNAP", DeviceType: "NAS / Storage", FriendlyName: cleanGenericWord(title), Source: "http"}, true
-	case strings.Contains(bodyL, "airos") || strings.Contains(bodyL, "ubnt") || strings.Contains(strings.ToLower(title), "ubiquiti") || strings.Contains(strings.ToLower(title), "unifi"):
+	case strings.Contains(bodyL, "airos") || strings.Contains(bodyL, "ubnt") || strings.Contains(bodyL, "waveos") || strings.Contains(bodyL, "uisp") || strings.Contains(strings.ToLower(title), "ubiquiti") || strings.Contains(strings.ToLower(title), "unifi") || strings.Contains(strings.ToLower(title), "wave"):
 		devType := "Ubiquiti Device"
-		if strings.Contains(bodyL, "airos") || strings.Contains(bodyL, "airmax") {
+		model := ""
+		tl := strings.ToLower(title)
+		if strings.Contains(bodyL, "airos") || strings.Contains(bodyL, "airmax") || strings.Contains(bodyL, "airfiber") || strings.Contains(bodyL, "waveos") || strings.Contains(bodyL, "uisp") || strings.Contains(tl, "wave") || strings.Contains(tl, "nano") || strings.Contains(tl, "beam") || strings.Contains(tl, "ltu") {
 			devType = "Wireless Link"
 		}
-		return DeviceIdentity{IP: ip, Manufacturer: "Ubiquiti", DeviceType: devType, FriendlyName: cleanGenericWord(title), Source: "http"}, true
+		if strings.Contains(tl, "wave") || strings.Contains(tl, "nano") || strings.Contains(tl, "beam") || strings.Contains(tl, "airfiber") || strings.Contains(tl, "ltu") {
+			model = cleanGenericWord(title)
+		}
+		return DeviceIdentity{IP: ip, Manufacturer: "Ubiquiti", Model: model, DeviceType: devType, FriendlyName: cleanGenericWord(title), Source: "http"}, true
 	case strings.Contains(bodyL, "fortigate") || strings.Contains(strings.ToLower(title), "fortigate") || strings.Contains(bodyL, "fortinet"):
 		return DeviceIdentity{IP: ip, Manufacturer: "Fortinet", DeviceType: "Firewall", Model: cleanGenericWord(title), Source: "http"}, true
 	case strings.Contains(strings.ToLower(title), "proxmox"):
@@ -825,6 +838,30 @@ func probeSNMPIdentity(ctx context.Context, ip string) (DeviceIdentity, bool) {
 	return id, true
 }
 
+var mikroTikPrefixRe = regexp.MustCompile(`(?i)^(?:mikrotik\s+)?routeros\s+[0-9][^\s]*(?:\s*\([^)]*\))?\s*`)
+
+// CleanMikroTikModel strips verbose "MikroTik RouterOS 6.49.19 (stable) " prefixes
+// to leave the concise board model (e.g. "RB CubeG-5ac60ay").
+func CleanMikroTikModel(desc string) string {
+	s := strings.TrimSpace(strings.Split(desc, ",")[0])
+	s = strings.TrimSpace(mikroTikPrefixRe.ReplaceAllString(s, ""))
+	if strings.HasPrefix(strings.ToLower(s), "mikrotik ") {
+		s = strings.TrimSpace(s[len("mikrotik "):])
+	}
+	return s
+}
+
+// IsMikroTikWirelessModel reports whether a MikroTik hardware model is a wireless bridge/link/AP.
+func IsMikroTikWirelessModel(model string) bool {
+	ml := strings.ToLower(model)
+	for _, kw := range []string{"cube", "sxt", "lhg", "disc", "wap", "cap", "nray", "wireless wire", "dynadish", "netmetal", "mantbox", "qtr", "lhgg", "groove", "omnitik"} {
+		if strings.Contains(ml, kw) {
+			return true
+		}
+	}
+	return false
+}
+
 func parseSNMPDeviceDescr(ip, sd string) DeviceIdentity {
 	sdl := strings.ToLower(sd)
 	id := DeviceIdentity{IP: ip, Source: "snmp"}
@@ -833,6 +870,27 @@ func parseSNMPDeviceDescr(ip, sd string) DeviceIdentity {
 		id.Manufacturer = "Advantech"
 		id.Model = "ADAM-6000"
 		id.DeviceType = "ADAM"
+	case strings.Contains(sdl, "mikrotik") || strings.Contains(sdl, "routeros"):
+		id.Manufacturer = "MikroTik"
+		model := CleanMikroTikModel(sd)
+		id.Model = truncateStr(model, 48)
+		ml := strings.ToLower(model)
+		switch {
+		case strings.HasPrefix(ml, "crs") || strings.HasPrefix(ml, "css"):
+			id.DeviceType = "Switch"
+		case IsMikroTikWirelessModel(model):
+			id.DeviceType = "Wireless Link"
+		default:
+			id.DeviceType = "Router"
+		}
+	case strings.Contains(sdl, "ubiquiti") || strings.Contains(sdl, "ubnt") || strings.Contains(sdl, "airos") || strings.Contains(sdl, "wave nano") || strings.Contains(sdl, "airfiber") || strings.Contains(sdl, "airmax"):
+		id.Manufacturer = "Ubiquiti"
+		id.Model = truncateStr(sd, 48)
+		if strings.Contains(sdl, "wave") || strings.Contains(sdl, "nano") || strings.Contains(sdl, "beam") || strings.Contains(sdl, "airmax") || strings.Contains(sdl, "airfiber") || strings.Contains(sdl, "airos") || strings.Contains(sdl, "ltu") {
+			id.DeviceType = "Wireless Link"
+		} else {
+			id.DeviceType = "Ubiquiti Device"
+		}
 	case strings.Contains(sdl, "hp ") || strings.Contains(sdl, "laserjet") || strings.Contains(sdl, "officejet"):
 		id.Manufacturer = "HP"
 		id.DeviceType = "Printer"

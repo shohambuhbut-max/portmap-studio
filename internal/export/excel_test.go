@@ -162,3 +162,180 @@ func TestExcelNoRemoteLinkDuplicationAndCredAutofill(t *testing.T) {
 		t.Fatalf("expected Camera 172.17.10.31 to appear exactly once (not duplicated across link), got %d", countCam)
 	}
 }
+
+func TestExcelShowsWirelessLinksAndHidesPureSwitchUplinks(t *testing.T) {
+	summary := &models.ScanSummary{
+		Switches: []models.SwitchResult{
+			{
+				ID: "rekuz-1", Name: "rekuz-1", Host: "192.168.12.10", BaseMAC: "54:A4:93:00:00:01",
+				Manufacturer: "Advice", Model: "Advice <nil>", Firmware: "<nil>", SerialNumber: "<nil>", Success: true,
+				Ports: []models.PortInfo{
+					{
+						PortNumber: 1, Name: "Gi1", ShortLabel: "1", OperStatus: "Up", SpeedLabel: "100M",
+						Devices: []models.ConnectedDevice{
+							{MAC: "84:94:59:00:00:11", Vendor: "Hikvision", DeviceHint: "IP Camera", PrimaryIP: "192.168.12.11", IPs: []string{"192.168.12.11"}},
+						},
+					},
+					{
+						// Ubiquiti Wave Nano (6C:63:F8) with blank LLDP name/mgmtIP and Unknown vendor (simulating older snapshot)
+						PortNumber: 3, Name: "Gi3", ShortLabel: "3", OperStatus: "Up", SpeedLabel: "1G", PoEWatts: 9.1, PoEActive: true, IsUplink: true,
+						LLDP: &models.LLDPNeighbor{ChassisID: "6C:63:F8:AC:59:5F", RemotePort: "eth0"},
+						Devices: []models.ConnectedDevice{
+							{MAC: "6C:63:F8:AC:59:5F", Vendor: "Unknown", PrimaryIP: "192.168.12.18", IPs: []string{"192.168.12.18"}},
+							{MAC: "54:A4:93:00:00:02", Vendor: "Advice Electronics", DeviceHint: "Switch", PrimaryIP: "192.168.12.20", IPs: []string{"192.168.12.20"}},
+							{MAC: "84:94:59:00:00:21", Vendor: "Hikvision", DeviceHint: "IP Camera", PrimaryIP: "192.168.12.21", IPs: []string{"192.168.12.21"}},
+						},
+					},
+				},
+			},
+			{
+				ID: "rekuz-2", Name: "rekuz-2", Host: "192.168.12.20", BaseMAC: "54:A4:93:00:00:02",
+				Manufacturer: "Advice", Model: "GIS8UP2X360", Success: true,
+				Ports: []models.PortInfo{
+					{
+						PortNumber: 1, Name: "Gi1", ShortLabel: "1", OperStatus: "Up", SpeedLabel: "100M",
+						Devices: []models.ConnectedDevice{
+							{MAC: "84:94:59:00:00:21", Vendor: "Hikvision", DeviceHint: "IP Camera", PrimaryIP: "192.168.12.21", IPs: []string{"192.168.12.21"}},
+						},
+					},
+					{
+						PortNumber: 3, Name: "Gi3", ShortLabel: "3", OperStatus: "Up", SpeedLabel: "1G", PoEWatts: 9.4, PoEActive: true, IsUplink: true,
+						LLDP: &models.LLDPNeighbor{ChassisID: "6C:63:F8:AC:59:60", RemotePort: "eth0"},
+						Devices: []models.ConnectedDevice{
+							{MAC: "6C:63:F8:AC:59:5F", Vendor: "Ubiquiti Networks", DeviceHint: "Wireless Link", PrimaryIP: "192.168.12.18", IPs: []string{"192.168.12.18"}},
+							{MAC: "6C:63:F8:AC:59:60", Vendor: "Ubiquiti Networks", Model: "Wave Nano", DeviceHint: "Wireless Link", PrimaryIP: "192.168.12.26", IPs: []string{"192.168.12.26"}},
+							{MAC: "54:A4:93:00:00:01", Vendor: "Advice Electronics", DeviceHint: "Switch", PrimaryIP: "192.168.12.10", IPs: []string{"192.168.12.10"}},
+							{MAC: "84:94:59:00:00:11", Vendor: "Hikvision", DeviceHint: "IP Camera", PrimaryIP: "192.168.12.11", IPs: []string{"192.168.12.11"}},
+						},
+					},
+				},
+			},
+			{
+				ID: "rekuz-7", Name: "rekuz-7", Host: "192.168.12.70", BaseMAC: "54:A4:93:00:00:07",
+				Manufacturer: "Advice", Model: "GIS8UP2X360", Success: true,
+				Ports: []models.PortInfo{
+					{
+						// MikroTik CubeG-5ac60ay with LLDP
+						PortNumber: 1, Name: "Gi1", ShortLabel: "1", OperStatus: "Up", SpeedLabel: "1G", PoEWatts: 7.4, PoEActive: true, IsUplink: true,
+						LLDP: &models.LLDPNeighbor{
+							ChassisID:    "D0:EA:11:AA:BB:77",
+							SystemName:   "MikroTik",
+							SystemDesc:   "MikroTik RouterOS 6.49.19 (stable) RB CubeG-5ac60ay",
+							ManagementIP: "192.168.12.77",
+							RemotePort:   "ether1",
+						},
+						Devices: []models.ConnectedDevice{
+							{MAC: "D0:EA:11:AA:BB:77", Vendor: "MikroTik", DeviceHint: "Router", PrimaryIP: "192.168.12.77", IPs: []string{"192.168.12.77"}},
+							{MAC: "54:A4:93:00:00:09", Vendor: "Advice Electronics", DeviceHint: "Switch", PrimaryIP: "192.168.12.90", IPs: []string{"192.168.12.90"}},
+							{MAC: "D0:EA:11:CC:CE:BA", Vendor: "MikroTik", DeviceHint: "Router", PrimaryIP: "192.168.12.95", IPs: []string{"192.168.12.95"}},
+						},
+					},
+				},
+			},
+			{
+				ID: "rekuz-9", Name: "rekuz-9", Host: "192.168.12.90", BaseMAC: "54:A4:93:00:00:09",
+				Manufacturer: "Advice", Model: "GIS8UP2X360", Success: true,
+				Ports: []models.PortInfo{
+					{
+						// Non-LLDP PoE port connected to MikroTik 192.168.12.95 bridging to rekuz-7
+						PortNumber: 5, Name: "Gi5", ShortLabel: "5", OperStatus: "Up", SpeedLabel: "1G", PoEWatts: 7.1, PoEActive: true, IsUplink: true,
+						Devices: []models.ConnectedDevice{
+							{MAC: "54:A4:93:00:00:07", Vendor: "Advice Electronics", DeviceHint: "Switch", PrimaryIP: "192.168.12.70", IPs: []string{"192.168.12.70"}},
+							{MAC: "D0:EA:11:AA:BB:77", Vendor: "MikroTik", DeviceHint: "Router", PrimaryIP: "192.168.12.77", IPs: []string{"192.168.12.77"}},
+							{MAC: "D0:EA:11:CC:CE:BA", Vendor: "MikroTik", DeviceHint: "Router", PrimaryIP: "192.168.12.95", IPs: []string{"192.168.12.95"}},
+						},
+					},
+					{
+						// Pure switch-to-switch SFP fiber uplink to rekuz-10 (must stay hidden when IncludeUplinks=false)
+						PortNumber: 12, Name: "Gi12", ShortLabel: "12", MediaType: "SFP", OperStatus: "Up", SpeedLabel: "1G", IsUplink: true,
+						LLDP: &models.LLDPNeighbor{ChassisID: "54:A4:93:00:00:10", SystemName: "rekuz-10", ManagementIP: "192.168.12.100"},
+						Devices: []models.ConnectedDevice{
+							{MAC: "54:A4:93:00:00:10", Vendor: "Advice Electronics", DeviceHint: "Switch", PrimaryIP: "192.168.12.100", IPs: []string{"192.168.12.100"}},
+						},
+					},
+				},
+			},
+			{
+				ID: "rekuz-10", Name: "rekuz-10", Host: "192.168.12.100", BaseMAC: "54:A4:93:00:00:10",
+				Manufacturer: "Advice", Model: "GIS8UP2X360", Success: true,
+				Ports: []models.PortInfo{
+					{
+						PortNumber: 12, Name: "Gi12", ShortLabel: "12", MediaType: "SFP", OperStatus: "Up", SpeedLabel: "1G", IsUplink: true,
+						LLDP: &models.LLDPNeighbor{ChassisID: "54:A4:93:00:00:09", SystemName: "rekuz-9", ManagementIP: "192.168.12.90"},
+						Devices: []models.ConnectedDevice{
+							{MAC: "54:A4:93:00:00:09", Vendor: "Advice Electronics", DeviceHint: "Switch", PrimaryIP: "192.168.12.90", IPs: []string{"192.168.12.90"}},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	opts := models.ExportOptions{
+		IncludeUplinks:    false,
+		IncludeUplinkMACs: false,
+		Credentials: models.ExportCredentials{
+			Link: models.CredPair{Username: "ubnt", Password: "LinkPass!"},
+		},
+	}
+
+	raw, err := BuildExcel(summary, opts)
+	if err != nil {
+		t.Fatalf("BuildExcel failed: %v", err)
+	}
+	f, err := excelize.OpenReader(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("reopen xlsx: %v", err)
+	}
+	defer f.Close()
+
+	rows, _ := f.GetRows("Switch Port Map")
+	seen := make(map[string]int)
+	currentSw := ""
+	for _, r := range rows {
+		for _, cell := range r {
+			if cell == "<nil>" || cell == "Advice <nil>" || cell == "FW <nil>" {
+				t.Fatalf("unexpected <nil> leaked into exported cell: %q (row=%v)", cell, r)
+			}
+		}
+		if len(r) == 1 && r[0] != "" {
+			currentSw = r[0]
+			continue
+		}
+		if len(r) < 8 {
+			continue
+		}
+		if r[0] == "12 (SFP)" {
+			t.Fatalf("pure switch-to-switch SFP uplink should be hidden when IncludeUplinks=false, got row=%v under %s", r, currentSw)
+		}
+		ip := r[1]
+		switch ip {
+		case "192.168.12.18":
+			seen[ip]++
+			if currentSw != "rekuz-1" || r[0] != "3" || r[2] != "Wireless Link" || r[5] != "Ubiquiti" || r[3] != "ubnt" || r[4] != "LinkPass!" {
+				t.Fatalf("unexpected rekuz-1 Wave Nano row under %s: %v", currentSw, r)
+			}
+		case "192.168.12.26":
+			seen[ip]++
+			if currentSw != "rekuz-2" || r[0] != "3" || r[5] != "Ubiquiti" || r[6] != "Wave Nano" {
+				t.Fatalf("unexpected rekuz-2 Wave Nano row under %s: %v", currentSw, r)
+			}
+		case "192.168.12.77":
+			seen[ip]++
+			if currentSw != "rekuz-7" || r[0] != "1" || r[2] != "Wireless Link" || r[5] != "MikroTik" || r[6] != "RB CubeG-5ac60ay" || r[3] != "ubnt" || r[4] != "LinkPass!" {
+				t.Fatalf("unexpected rekuz-7 MikroTik row under %s: %v", currentSw, r)
+			}
+		case "192.168.12.95":
+			seen[ip]++
+			if currentSw != "rekuz-9" || r[0] != "5" || r[2] != "Wireless Link" || r[5] != "MikroTik" {
+				t.Fatalf("unexpected rekuz-9 non-LLDP MikroTik row under %s: %v", currentSw, r)
+			}
+		}
+	}
+
+	for _, wantIP := range []string{"192.168.12.18", "192.168.12.26", "192.168.12.77", "192.168.12.95"} {
+		if seen[wantIP] != 1 {
+			t.Fatalf("expected wireless link %s to appear exactly once, got %d", wantIP, seen[wantIP])
+		}
+	}
+}

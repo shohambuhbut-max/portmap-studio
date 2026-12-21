@@ -1189,11 +1189,12 @@
     rack.classList.remove("hidden");
 
     $("rackVendor").textContent = (sw.manufacturer || "SWITCH").toUpperCase();
-    $("rackModel").textContent = sw.model || sw.name;
+    $("rackModel").textContent = cleanMetaUI(sw.model) || sw.name;
     $("rackProto").textContent = sw.protocolUsed || "SNMP";
+    const rackFw = cleanMetaUI(sw.firmware);
     $("rackSpecs").innerHTML = `
       <span>IP: <b>${esc(sw.host)}</b></span>
-      ${sw.firmware ? `<span>FW: <b>${esc(sw.firmware)}</b></span>` : ""}
+      ${rackFw ? `<span>FW: <b>${esc(rackFw)}</b></span>` : ""}
       ${sw.uptime ? `<span>UP: <b>${esc(sw.uptime)}</b></span>` : ""}
       <span>ACTIVE: <b>${sw.activePorts}/${sw.totalPorts}</b></span>
     `;
@@ -1260,27 +1261,36 @@
 
     // Bind click & hover tooltip on every jack
     const portMap = new Map(sw.ports.map((p) => [p.name, p]));
+    const directLinks = buildDirectLinkMapUI(state.summary);
     rack.querySelectorAll(".port-jack").forEach((el) => {
       const pName = el.dataset.port;
       const p = portMap.get(pName);
+      const dl = directLinks.get(`${sw.id}|${pName}`) || null;
       el.addEventListener("click", () => {
         state.selectedPortName = state.selectedPortName === pName ? null : pName;
         renderRackVisualizer();
         renderPortInspector();
         renderPortTable();
       });
-      el.addEventListener("mouseenter", (e) => showPortTooltip(e, p));
+      el.addEventListener("mouseenter", (e) => showPortTooltip(e, p, dl));
       el.addEventListener("mousemove", movePortTooltip);
       el.addEventListener("mouseleave", hidePortTooltip);
     });
   }
 
-  function showPortTooltip(e, p) {
+  function showPortTooltip(e, p, directLink) {
     if (!p) return;
     const tt = $("portTooltip");
     const firstDev = p.devices && p.devices[0];
     let devHtml = `<div class="tt-sub">Empty / No learned MAC</div>`;
-    if (p.isUplink) {
+    if (directLink && directLink.dev) {
+      const d = directLink.dev;
+      const mdl = d.model || (directLink.viaLLDP && p.lldp && p.lldp.systemDesc ? cleanMikroTikModelUI(p.lldp.systemDesc) : "");
+      const rem = directLink.remoteSwitches && directLink.remoteSwitches.length ? ` • -> ${directLink.remoteSwitches[0]}` : "";
+      devHtml = `
+        <div class="tt-ip">LINK: ${esc(d.primaryIp || "Unmatched IP")} &bull; ${esc(cleanVendorUI(d.vendor))}${mdl ? " " + esc(mdl) : ""}</div>
+        <div class="tt-sub">${esc(d.mac || "")}${esc(rem)} (${(p.devices || []).length} MACs)</div>`;
+    } else if (p.isUplink) {
       devHtml = `<div class="tt-ip">UPLINK &bull; ${p.devices.length} MAC(s)</div><div class="tt-sub">${esc(p.uplinkNote || "")}</div>`;
     } else if (firstDev) {
       const more = p.devices.length > 1 ? ` (+${p.devices.length - 1} more)` : "";
@@ -1519,7 +1529,187 @@
     }
   }
 
-  function suggestPortLabel(p) {
+  function cleanMetaUI(v) {
+    const s = String(v || "").trim();
+    if (!s || s === "<nil>" || s.toLowerCase() === "nil" || s.toLowerCase() === "advice <nil>") return "";
+    return s.replace(/\s*<nil>\s*/gi, "").trim();
+  }
+
+  function cleanMikroTikModelUI(desc) {
+    const first = String(desc || "").split(",")[0].trim();
+    return first.replace(/^(?:mikrotik\s+)?routeros\s+[0-9][^\s]*(?:\s*\([^)]*\))?\s*/i, "").replace(/^mikrotik\s+/i, "").trim();
+  }
+
+  function normMacUI(raw) {
+    const hex = String(raw || "").replace(/[^0-9a-fA-F]/g, "").toUpperCase();
+    if (hex.length !== 12) return "";
+    return hex.match(/.{2}/g).join(":");
+  }
+
+  function fallbackOUIInfo(mac) {
+    const m = normMacUI(mac);
+    if (m.length < 8) return null;
+    const pfx = m.slice(0, 8);
+    const map = {
+      "6C:63:F8": { vendor: "Ubiquiti Networks", hint: "Wireless Link" },
+      "00:27:22": { vendor: "Ubiquiti Networks", hint: "Wireless Link" },
+      "D0:21:F9": { vendor: "Ubiquiti Networks", hint: "Wireless Link" },
+      "D0:EA:11": { vendor: "MikroTik", hint: "Router" },
+      "30:56:0F": { vendor: "Gigabyte", hint: "Client PC / Server" },
+      "C4:B2:5B": { vendor: "Ruijie Networks", hint: "Switch / Router" },
+    };
+    return map[pfx] || null;
+  }
+
+  function enrichDevUI(raw) {
+    if (!raw) return raw;
+    if (raw.vendor && raw.vendor !== "Unknown") return raw;
+    const fb = fallbackOUIInfo(raw.mac);
+    if (!fb) return raw;
+    return { ...raw, vendor: fb.vendor, deviceHint: raw.deviceHint || fb.hint };
+  }
+
+  function isSwitchLikeUI(d, lldp) {
+    const ml = String((d && d.model) || "").toLowerCase();
+    const dl = String((d && d.deviceHint) || "").toLowerCase();
+    if (ml.startsWith("crs") || ml.startsWith("css") || ml.startsWith("usw") || ml.startsWith("edgeswitch") || dl === "switch") return true;
+    if (lldp && lldp.systemDesc && lldp.systemDesc.toLowerCase().includes("switch") && !lldp.systemDesc.toLowerCase().includes("mikrotik")) return true;
+    return false;
+  }
+
+  function isWirelessLinkCandUI(d, lldp) {
+    if (isSwitchLikeUI(d, lldp)) return false;
+    const hay = `${(d && d.vendor) || ""} ${(d && d.deviceHint) || ""} ${(d && d.model) || ""} ${(lldp && lldp.systemName) || ""} ${(lldp && lldp.systemDesc) || ""}`.toLowerCase();
+    return ["wireless link", "ubiquiti", "ubnt", "mikrotik", "routeros", "cambium", "siklu", "mimosa", "radwin", "ceragon", "airfiber", "airmax", "wave nano", "cubeg", "wireless wire"].some((k) => hay.includes(k));
+  }
+
+  function ipv4Same24DistUI(a, b) {
+    const pa = String(a || "").trim().split(".");
+    const pb = String(b || "").trim().split(".");
+    if (pa.length !== 4 || pb.length !== 4) return null;
+    if (pa[0] !== pb[0] || pa[1] !== pb[1] || pa[2] !== pb[2]) return null;
+    return Math.abs(Number(pa[3]) - Number(pb[3]));
+  }
+
+  function buildDirectLinkMapUI(summary) {
+    const directLinks = new Map(); // "swId|portName" -> { dev, remoteSwitches, viaLLDP }
+    if (!summary || !summary.switches) return directLinks;
+
+    const swBaseMacs = new Map();
+    const swHosts = new Map();
+    const swNames = new Map();
+    const accessOwners = new Map();
+    const claimedMacs = new Map();
+
+    for (const sw of summary.switches) {
+      swNames.set(sw.id, sw.name);
+      const bm = normMacUI(sw.baseMac);
+      if (bm) swBaseMacs.set(bm, sw.id);
+      if (sw.host) swHosts.set(sw.host.trim(), sw.id);
+    }
+
+    const isScannedSwLLDP = (swId, lldp) => {
+      if (!lldp) return false;
+      const cm = normMacUI(lldp.chassisId);
+      if (cm && swBaseMacs.has(cm) && swBaseMacs.get(cm) !== swId) return true;
+      const ip = (lldp.managementIp || "").trim();
+      if (ip && swHosts.has(ip) && swHosts.get(ip) !== swId) return true;
+      return false;
+    };
+
+    const findRemoteSws = (swId, p) => {
+      const seen = new Set();
+      const out = [];
+      for (const d of (p.devices || [])) {
+        const oid = swBaseMacs.get(normMacUI(d.mac));
+        if (oid && oid !== swId && !seen.has(oid)) {
+          seen.add(oid);
+          out.push(swNames.get(oid) || d.primaryIp || oid);
+        }
+      }
+      return out.sort();
+    };
+
+    // Pass 1: access port owners + direct LLDP wireless link radios
+    for (const sw of summary.switches) {
+      if (!sw.success) continue;
+      for (const p of (sw.ports || [])) {
+        if (!p.isUplink) {
+          for (const d of (p.devices || [])) {
+            const m = normMacUI(d.mac);
+            if (m) accessOwners.set(m, sw.id);
+          }
+        }
+        if (p.isUplink && p.lldp && !isScannedSwLLDP(sw.id, p.lldp)) {
+          const cm = normMacUI(p.lldp.chassisId);
+          const mip = (p.lldp.managementIp || "").trim();
+          let matched = null;
+          for (const raw of (p.devices || [])) {
+            if ((cm && normMacUI(raw.mac) === cm) || (mip && raw.primaryIp === mip)) {
+              matched = enrichDevUI(raw);
+              break;
+            }
+          }
+          if (!matched && (cm || mip)) {
+            matched = enrichDevUI({ mac: cm, primaryIp: mip, ips: mip ? [mip] : [], hostname: p.lldp.systemName || "" });
+          }
+          if (matched && (isWirelessLinkCandUI(matched, p.lldp) || ((p.poeWatts > 0 || p.poeActive) && !isSwitchLikeUI(matched, p.lldp)))) {
+            if (!matched.primaryIp && mip) {
+              matched = { ...matched, primaryIp: mip, ips: [mip] };
+            }
+            directLinks.set(`${sw.id}|${p.name}`, { dev: matched, remoteSwitches: findRemoteSws(sw.id, p), viaLLDP: true });
+            const dm = normMacUI(matched.mac);
+            if (dm) claimedMacs.set(dm, sw.id);
+          }
+        }
+      }
+    }
+
+    // Pass 2: unclaimed wireless link radios on non-LLDP PoE/copper uplink ports
+    const cands = [];
+    for (const sw of summary.switches) {
+      if (!sw.success) continue;
+      for (const p of (sw.ports || [])) {
+        if (!p.isUplink) continue;
+        const portKey = `${sw.id}|${p.name}`;
+        if (directLinks.has(portKey) || isScannedSwLLDP(sw.id, p.lldp)) continue;
+        if (p.mediaType === "SFP" && !p.poeWatts && !p.poeActive) continue;
+        for (const raw of (p.devices || [])) {
+          const m = normMacUI(raw.mac);
+          if (!m || swBaseMacs.has(m) || claimedMacs.has(m) || accessOwners.has(m)) continue;
+          const dev = enrichDevUI(raw);
+          if (!isWirelessLinkCandUI(dev, null)) continue;
+          let score = (p.poeWatts > 0 || p.poeActive) ? 1000 : 0;
+          const dist = ipv4Same24DistUI(sw.host, dev.primaryIp);
+          if (dist !== null) score += 300 + (256 - dist);
+          score += Math.max(0, 200 - (p.devices || []).length * 2);
+          cands.push({ swId: sw.id, portKey, p, dev, mac: m, score });
+        }
+      }
+    }
+    cands.sort((a, b) => b.score - a.score || a.mac.localeCompare(b.mac));
+    for (const c of cands) {
+      if (directLinks.has(c.portKey) || claimedMacs.has(c.mac)) continue;
+      directLinks.set(c.portKey, { dev: c.dev, remoteSwitches: findRemoteSws(c.swId, c.p), viaLLDP: false });
+      claimedMacs.set(c.mac, c.swId);
+    }
+    return directLinks;
+  }
+
+  function suggestPortLabel(p, directLink) {
+    if (directLink && directLink.dev) {
+      const d = directLink.dev;
+      const vendor = cleanVendorUI(d.vendor);
+      const model = d.model || (directLink.viaLLDP && p.lldp && p.lldp.systemDesc ? cleanMikroTikModelUI(p.lldp.systemDesc) : "");
+      const parts = [];
+      if (model) {
+        parts.push(vendor && vendor !== "—" && !model.toLowerCase().includes(vendor.split(" ")[0].toLowerCase()) ? `${vendor} ${model}` : model);
+      } else {
+        parts.push(vendor && vendor !== "—" ? `${vendor} Link` : "Wireless Link");
+      }
+      if (d.primaryIp) parts.push(`(.${d.primaryIp.split(".").pop()})`);
+      return parts.join(" ").slice(0, 64);
+    }
     if (p.isUplink) {
       if (p.lldp && p.lldp.systemName) return `Uplink -> ${p.lldp.systemName}`.slice(0, 64);
       if (p.uplinkNote) return p.uplinkNote.slice(0, 64);
@@ -1564,11 +1754,15 @@
       toast("No connected devices or LLDP neighbors found on this switch to label.", "err");
       return;
     }
+    const directLinks = buildDirectLinkMapUI(state.summary);
     listEl.innerHTML = rows
       .map((p) => {
-        const proposed = suggestPortLabel(p);
-        const checked = !p.isUplink && proposed ? "checked" : "";
-        const tag = p.isUplink ? `<span class="badge badge-uplink">Uplink</span>` : `<span class="badge badge-up">P${esc(p.shortLabel)}</span>`;
+        const dl = directLinks.get(`${sw.id}|${p.name}`) || null;
+        const proposed = suggestPortLabel(p, dl);
+        const checked = (!p.isUplink || dl) && proposed ? "checked" : "";
+        const tag = dl
+          ? `<span class="badge badge-poe">Link</span>`
+          : (p.isUplink ? `<span class="badge badge-uplink">Uplink</span>` : `<span class="badge badge-up">P${esc(p.shortLabel)}</span>`);
         return `
           <div class="al-row" data-pnum="${p.portNumber}" data-ifidx="${p.ifIndex || p.portNumber}" data-pname="${esc(p.name)}">
             <input type="checkbox" class="al-chk" ${checked} />
@@ -1651,6 +1845,7 @@
       : state.summary.switches.filter((s) => s.id === state.selectedSwitchId);
 
     const q = state.searchQuery.toLowerCase();
+    const directLinks = buildDirectLinkMapUI(state.summary);
     const rows = [];
     let deviceRows = 0;
 
@@ -1667,7 +1862,10 @@
       } else {
         // Row 1 of section: the Switch itself (unless filtering to a single port or unmatched MACs)
         const mfg = sw.manufacturer || "Advice";
-        const swHay = `${sw.name} ${sw.location || ""} ${sw.host} ${mfg} ${sw.model} ${sw.baseMac} switch`.toLowerCase();
+        const swModelClean = cleanMetaUI(sw.model) || "Managed Switch";
+        const swFwClean = cleanMetaUI(sw.firmware);
+        const swSnClean = cleanMetaUI(sw.serialNumber);
+        const swHay = `${sw.name} ${sw.location || ""} ${sw.host} ${mfg} ${swModelClean} ${sw.baseMac} switch`.toLowerCase();
         if (!state.selectedPortName && state.tableFilter !== "unmatched" && (!q || swHay.includes(q))) {
           swRows.push(`
             <tr class="row-switch-self">
@@ -1675,10 +1873,10 @@
               <td><strong class="mono copyable" data-copy="${esc(sw.host)}" title="Click to copy IP">${esc(sw.host)}</strong></td>
               <td><strong>Switch</strong>${sw.username ? `<span class="cell-sub">User: ${esc(sw.username)}</span>` : ""}</td>
               <td>${esc(mfg)}</td>
-              <td class="mono">${esc(sw.model || "Managed Switch")}</td>
+              <td class="mono">${esc(swModelClean)}</td>
               <td>${sw.baseMac ? `<span class="mono copyable" data-copy="${esc(sw.baseMac)}">${esc(sw.baseMac)}</span>` : "&mdash;"}</td>
               <td class="mono">${sw.activePorts}/${sw.totalPorts} up</td>
-              <td>${esc([sw.location, sw.firmware ? "FW " + sw.firmware : "", sw.serialNumber ? "SN " + sw.serialNumber : ""].filter(Boolean).join(" • ") || "—")}</td>
+              <td>${esc([sw.location, swFwClean ? "FW " + swFwClean : "", swSnClean ? "SN " + swSnClean : ""].filter(Boolean).join(" • ") || "—")}</td>
             </tr>`);
         }
 
@@ -1691,31 +1889,43 @@
           const lldpText = p.lldp
             ? `${p.lldp.systemName || p.lldp.chassisId}${p.lldp.remotePort ? " [" + p.lldp.remotePort + "]" : ""}`
             : "";
+          const dl = directLinks.get(`${sw.id}|${p.name}`) || null;
 
-          if (!p.devices || p.devices.length === 0) {
+          if ((!p.devices || p.devices.length === 0) && !dl) {
             if (state.tableFilter !== "all") continue;
             const hay = `${sw.name} ${sw.host} ${p.name} ${p.portNumber} ${p.description} ${p.vlan} ${lldpText} empty`.toLowerCase();
             if (q && !hay.includes(q)) continue;
-            swRows.push(renderRowHTML(sw, p, null, false, lldpText));
+            swRows.push(renderRowHTML(sw, p, null, false, lldpText, null));
             deviceRows++;
             continue;
           }
 
           if (p.isUplink && state.collapseUplinks && !state.selectedPortName && state.tableFilter !== "unmatched") {
+            if (dl) {
+              const d = dl.dev;
+              const ips = (d.ips && d.ips.length) ? d.ips.join(", ") : (d.primaryIp || "");
+              const dlModel = d.model || (dl.viaLLDP && p.lldp && p.lldp.systemDesc ? cleanMikroTikModelUI(p.lldp.systemDesc) : "");
+              const hay = `${sw.name} ${sw.host} ${p.name} ${p.portNumber} ${p.description} ${ips} ${d.mac || ""} ${d.hostname || ""} ${d.vendor || ""} ${dlModel} ${d.deviceHint || ""} wireless link ${(dl.remoteSwitches || []).join(" ")} ${lldpText}`.toLowerCase();
+              if (q && !hay.includes(q)) continue;
+              swRows.push(renderRowHTML(sw, p, d, false, lldpText, dl));
+              deviceRows++;
+              continue;
+            }
             const uIp = (p.lldp && p.lldp.managementIp) ? p.lldp.managementIp : "";
             const hay = `${sw.name} ${sw.host} ${p.name} ${p.portNumber} ${p.description} ${p.uplinkNote} ${lldpText} ${uIp} uplink`.toLowerCase();
             if (q && !hay.includes(q)) continue;
-            swRows.push(renderRowHTML(sw, p, null, true, lldpText));
+            swRows.push(renderRowHTML(sw, p, null, true, lldpText, null));
             deviceRows++;
             continue;
           }
 
-          for (const d of p.devices) {
+          for (const rawDev of (p.devices || [])) {
+            const d = enrichDevUI(rawDev);
             if (state.tableFilter === "unmatched" && d.primaryIp) continue;
             const ips = (d.ips && d.ips.length) ? d.ips.join(", ") : "";
             const hay = `${sw.name} ${sw.host} ${p.name} ${p.portNumber} ${p.description} ${d.vlan || p.vlan} ${ips} ${d.mac} ${d.hostname} ${d.vendor} ${d.model || ""} ${d.deviceHint} ${lldpText}`.toLowerCase();
             if (q && !hay.includes(q)) continue;
-            swRows.push(renderRowHTML(sw, p, d, false, lldpText));
+            swRows.push(renderRowHTML(sw, p, d, false, lldpText, null));
             deviceRows++;
           }
         }
@@ -1726,11 +1936,12 @@
         const poePill = sw.totalPoeWatts > 0
           ? ` &nbsp;<span class="badge badge-poe">${sw.totalPoeWatts.toFixed(1)}W${sw.poeBudgetWatts ? " / " + sw.poeBudgetWatts + "W" : ""}</span>`
           : "";
+        const secModel = cleanMetaUI(sw.model);
         rows.push(`
           <tr class="row-section">
             <td colspan="8">
               ${esc(sw.name)}${locPart}
-              <span class="sec-meta">${esc(sw.host)} &bull; ${esc(sw.manufacturer || "")} ${esc(sw.model || "")} &bull; ${sw.activePorts}/${sw.totalPorts} ports active</span>${poePill}
+              <span class="sec-meta">${esc(sw.host)} &bull; ${esc(sw.manufacturer || "")} ${esc(secModel)} &bull; ${sw.activePorts}/${sw.totalPorts} ports active</span>${poePill}
             </td>
           </tr>`);
         rows.push(...swRows);
@@ -1759,11 +1970,12 @@
     if (v === "Advice Electronics") return "Advice";
     if (v === "Advantech (ADAM)") return "Advantech";
     if (v === "Axis Communications") return "Axis";
+    if (v === "Ubiquiti Networks") return "Ubiquiti";
     return v;
   }
 
-  function renderRowHTML(sw, p, d, isCollapsedUplink, lldpText) {
-    const trCls = p.isUplink ? "row-uplink" : (!d ? "row-empty" : "");
+  function renderRowHTML(sw, p, d, isCollapsedUplink, lldpText, directLink) {
+    const trCls = (p.isUplink && !directLink) ? "row-uplink" : (!d ? "row-empty" : "");
     const poeBadge = p.poeWatts > 0
       ? ` <span class="badge badge-poe">${p.poeWatts.toFixed(1)}W</span>`
       : (p.poeActive ? ` <span class="badge badge-poe">PoE</span>` : "");
@@ -1775,17 +1987,28 @@
     const portCell = `<strong class="mono">${esc(portNumLabel)}</strong><span class="cell-sub">${esc(p.name)}</span>`;
 
     if (isCollapsedUplink) {
-      const uIp = (p.lldp && p.lldp.managementIp) ? p.lldp.managementIp : `(${p.devices.length} MACs)`;
-      const uDev = (p.lldp && p.lldp.systemName) ? `Uplink &rarr; ${esc(p.lldp.systemName)}` : "Uplink / Trunk";
-      const uMac = (p.lldp && p.lldp.chassisId) ? p.lldp.chassisId : "—";
+      const uMac = (p.lldp && p.lldp.chassisId) ? p.lldp.chassisId : "";
+      let matchedDev = null;
+      if (uMac) {
+        const nm = normMacUI(uMac);
+        matchedDev = (p.devices || []).find((x) => normMacUI(x.mac) === nm) || null;
+      }
+      const uIp = (p.lldp && p.lldp.managementIp) || (matchedDev && matchedDev.primaryIp) || `(${(p.devices || []).length} MACs)`;
+      const uDev = (p.lldp && p.lldp.systemName)
+        ? `Uplink &rarr; ${esc(p.lldp.systemName)}`
+        : ((matchedDev && matchedDev.hostname) ? `Uplink &rarr; ${esc(matchedDev.hostname)}` : "Uplink / Trunk");
+      const uMfg = (matchedDev && cleanVendorUI(matchedDev.vendor) !== "—")
+        ? cleanVendorUI(matchedDev.vendor)
+        : (p.lldp && p.lldp.systemName && p.lldp.systemName.toLowerCase().startsWith("switch-") ? "Advice" : "Network");
+      const hasRealIp = (p.lldp && p.lldp.managementIp) || (matchedDev && matchedDev.primaryIp);
       return `
         <tr class="${trCls}">
           <td>${portCell}</td>
-          <td class="mono">${p.lldp && p.lldp.managementIp ? `<strong class="copyable" data-copy="${esc(uIp)}">${esc(uIp)}</strong>` : `<strong>${esc(uIp)}</strong>`}</td>
+          <td class="mono">${hasRealIp ? `<strong class="copyable" data-copy="${esc(uIp)}">${esc(uIp)}</strong>` : `<strong>${esc(uIp)}</strong>`}</td>
           <td><span class="badge badge-uplink">${uDev}</span></td>
-          <td>${esc(p.lldp && p.lldp.systemName && p.lldp.systemName.toLowerCase().startsWith("switch-") ? "Advice" : "Network")}</td>
-          <td><span class="badge badge-hint">Uplink (${p.devices.length} MACs)</span></td>
-          <td class="mono">${esc(uMac)}</td>
+          <td>${esc(uMfg)}</td>
+          <td><span class="badge badge-hint">Uplink (${(p.devices || []).length} MACs)</span></td>
+          <td class="mono">${esc(uMac || "—")}</td>
           <td>${speedCell}</td>
           <td>${esc(lldpText || p.uplinkNote || p.description || "—")}</td>
         </tr>`;
@@ -1805,32 +2028,58 @@
         </tr>`;
     }
 
-    const ipText = (d.ips && d.ips.length) ? d.ips.join(", ") : "";
+    const ipText = (d.ips && d.ips.length) ? d.ips.join(", ") : (d.primaryIp || "");
     const ipCell = ipText
-      ? `<strong class="mono copyable" data-copy="${esc(d.primaryIp)}" title="Click to copy IP">${esc(ipText)}</strong>`
+      ? `<strong class="mono copyable" data-copy="${esc(d.primaryIp || ipText)}" title="Click to copy IP">${esc(ipText)}</strong>`
       : `<span class="badge badge-unmatched">Unmatched</span>`;
 
     const isGenericAlias = (s) => /^(?:gi|ge|fa|fe|te|10g|eth|port|sfp)\s?\d+(?:\/\d+){0,2}$/i.test((s || "").trim());
     const customDesc = (p.description && !isGenericAlias(p.description)) ? p.description : "";
-    const devName = customDesc || d.deviceHint || d.hostname || (p.lldp && p.lldp.systemName) || "Device";
-    const macCell = `<span class="mono copyable" data-copy="${esc(d.mac)}" title="Click to copy MAC">${esc(d.mac)}</span>`;
+    let devName = customDesc || d.deviceHint || d.hostname || (p.lldp && p.lldp.systemName) || "Device";
+    if (directLink) {
+      const hintLow = String(d.deviceHint || "").toLowerCase();
+      devName = customDesc || ((d.deviceHint && hintLow !== "router" && hintLow !== "router / switch" && hintLow !== "ubiquiti device") ? d.deviceHint : "Wireless Link");
+    }
+    const macCell = d.mac ? `<span class="mono copyable" data-copy="${esc(d.mac)}" title="Click to copy MAC">${esc(d.mac)}</span>` : "&mdash;";
     const mfgCell = cleanVendorUI(d.vendor);
-    const detectedModel = d.model || ((p.lldp && p.lldp.systemDesc) ? p.lldp.systemDesc.split(",")[0].slice(0, 44) : "");
+    const lldpMatch = p.lldp && (!normMacUI(p.lldp.chassisId) || normMacUI(p.lldp.chassisId) === normMacUI(d.mac));
+    let detectedModel = d.model || ((lldpMatch && p.lldp.systemDesc) ? p.lldp.systemDesc.split(",")[0] : "");
+    if (/mikrotik|routeros/i.test(detectedModel)) {
+      detectedModel = cleanMikroTikModelUI(detectedModel);
+    }
+    if (detectedModel.length > 48) detectedModel = detectedModel.slice(0, 48);
     const modelCell = detectedModel
       ? `<strong class="mono">${esc(detectedModel)}</strong>${d.fingerprintSource ? `<span class="cell-sub">${esc(d.fingerprintSource)}</span>` : ""}`
       : (d.deviceHint ? `<span class="badge badge-hint">${esc(d.deviceHint)}</span>` : "—");
-    const notes = [d.vlan && d.vlan !== "1" ? `VLAN ${d.vlan}` : "", lldpText ? `LLDP: ${lldpText}` : "", customDesc && customDesc !== devName ? customDesc : ""].filter(Boolean).join(" • ");
+    const linkSub = directLink && directLink.remoteSwitches && directLink.remoteSwitches.length
+      ? `Link &rarr; ${esc(directLink.remoteSwitches[0])}${directLink.remoteSwitches.length > 1 ? ` (+${directLink.remoteSwitches.length - 1} sw)` : ""}`
+      : "";
+    const devSub = directLink
+      ? (linkSub || `${(p.devices || []).length} MACs behind link`)
+      : (d.hostname && d.hostname !== devName ? esc(d.hostname) : "");
+    const noteParts = [];
+    if (directLink) {
+      if (d.hostname && d.hostname !== devName && d.hostname !== detectedModel && d.hostname.toLowerCase() !== "mikrotik") noteParts.push(d.hostname);
+      if (directLink.remoteSwitches && directLink.remoteSwitches.length === 1) noteParts.push(`Link -> ${directLink.remoteSwitches[0]}`);
+      else if (directLink.remoteSwitches && directLink.remoteSwitches.length > 1) noteParts.push(`Link -> ${directLink.remoteSwitches[0]} (+${directLink.remoteSwitches.length - 1} sw)`);
+      if (directLink.viaLLDP && lldpText) noteParts.push(`LLDP: ${lldpText}`);
+      if ((p.devices || []).length > 1) noteParts.push(`${p.devices.length} MACs`);
+    } else {
+      if (d.vlan && d.vlan !== "1") noteParts.push(`VLAN ${d.vlan}`);
+      if (lldpMatch && lldpText) noteParts.push(`LLDP: ${lldpText}`);
+      if (customDesc && customDesc !== devName) noteParts.push(customDesc);
+    }
 
     return `
       <tr class="${trCls}">
         <td>${portCell}</td>
         <td>${ipCell}</td>
-        <td><strong>${esc(devName)}</strong>${d.hostname && d.hostname !== devName ? `<span class="cell-sub">${esc(d.hostname)}</span>` : ""}</td>
+        <td><strong>${esc(devName)}</strong>${devSub ? `<span class="cell-sub">${devSub}</span>` : ""}</td>
         <td>${esc(mfgCell)}</td>
         <td>${modelCell}</td>
         <td>${macCell}</td>
         <td>${speedCell}</td>
-        <td>${esc(notes || "—")}</td>
+        <td>${esc(noteParts.join(" • ") || "—")}</td>
       </tr>`;
   }
 

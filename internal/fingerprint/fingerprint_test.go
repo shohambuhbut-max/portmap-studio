@@ -130,6 +130,35 @@ func TestParseUbiquitiPacket(t *testing.T) {
 	if id.Manufacturer != "Ubiquiti" || id.Model != "NanoBeam 5AC Gen2" || id.FriendlyName != "Wireless-Link-Eliav" || id.DeviceType != "Wireless Link" || id.MAC != "24:A4:3C:11:22:33" {
 		t.Fatalf("unexpected Ubiquiti identity: %+v", id)
 	}
+
+	// Ubiquiti V2 Wave Nano packet using TLV 0x15
+	var pktV2 bytes.Buffer
+	pktV2.Write([]byte{0x02, 0x06, 0x00, 0x00})
+	addV2 := func(typ byte, val []byte) {
+		pktV2.WriteByte(typ)
+		_ = binary.Write(&pktV2, binary.BigEndian, uint16(len(val)))
+		pktV2.Write(val)
+	}
+	addV2(0x02, []byte{0x6C, 0x63, 0xF8, 0xAC, 0x59, 0x5F, 192, 168, 12, 18})
+	addV2(0x0B, []byte("Wave-Rekuz1-to-2"))
+	addV2(0x15, []byte("Wave Nano"))
+	idV2, ok := ParseUbiquitiPacket("192.168.12.18", pktV2.Bytes())
+	if !ok || idV2.Manufacturer != "Ubiquiti" || idV2.Model != "Wave Nano" || idV2.DeviceType != "Wireless Link" || idV2.MAC != "6C:63:F8:AC:59:5F" {
+		t.Fatalf("unexpected Ubiquiti V2 Wave Nano identity: %+v", idV2)
+	}
+}
+
+func TestCleanMikroTikAndCubeG(t *testing.T) {
+	if got := CleanMikroTikModel("MikroTik RouterOS 6.49.19 (stable) RB CubeG-5ac60ay"); got != "RB CubeG-5ac60ay" {
+		t.Fatalf("expected RB CubeG-5ac60ay, got %q", got)
+	}
+	if !IsMikroTikWirelessModel("RB CubeG-5ac60ay") {
+		t.Fatalf("expected RB CubeG-5ac60ay to classify as wireless link")
+	}
+	id := parseSNMPDeviceDescr("192.168.12.77", "MikroTik RouterOS 6.49.19 (stable) RB CubeG-5ac60ay")
+	if id.Manufacturer != "MikroTik" || id.Model != "RB CubeG-5ac60ay" || id.DeviceType != "Wireless Link" {
+		t.Fatalf("unexpected MikroTik SNMP identity: %+v", id)
+	}
 }
 
 func TestParseMNDPPacket(t *testing.T) {

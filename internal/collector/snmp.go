@@ -195,7 +195,9 @@ func CollectSwitchSNMP(ctx context.Context, target models.SwitchTarget, timeout 
 				case mOID:
 					data.Model = "Advice " + val
 				case fwOID:
-					data.Firmware = strings.Fields(val)[0]
+					if fields := strings.Fields(val); len(fields) > 0 {
+						data.Firmware = fields[0]
+					}
 				case snOID:
 					data.SerialNumber = val
 				}
@@ -749,13 +751,20 @@ func lastOIDInt(oid string) int {
 }
 
 func pduString(pdu gosnmp.SnmpPDU) string {
+	if pdu.Value == nil || pdu.Type == gosnmp.NoSuchObject || pdu.Type == gosnmp.NoSuchInstance || pdu.Type == gosnmp.EndOfMibView {
+		return ""
+	}
 	switch v := pdu.Value.(type) {
 	case []byte:
 		return strings.TrimSpace(string(v))
 	case string:
 		return strings.TrimSpace(v)
 	default:
-		return strings.TrimSpace(fmt.Sprintf("%v", v))
+		s := strings.TrimSpace(fmt.Sprintf("%v", v))
+		if s == "<nil>" {
+			return ""
+		}
+		return s
 	}
 }
 
