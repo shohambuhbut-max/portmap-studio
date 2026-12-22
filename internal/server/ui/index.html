@@ -92,6 +92,11 @@
                 </div>
                 <div class="exp-cat-grid hidden" id="expCatGrid">
                   <div class="exp-cred-row">
+                    <span class="exp-cred-lbl">Fortinet</span>
+                    <input id="expFortiUser" class="input input-sm mono" type="text" placeholder="admin" />
+                    <input id="expFortiPass" class="input input-sm mono" type="text" placeholder="Password" />
+                  </div>
+                  <div class="exp-cred-row">
                     <span class="exp-cred-lbl">Switch</span>
                     <input id="expSwUser" class="input input-sm mono" type="text" placeholder="admin" />
                     <input id="expSwPass" class="input input-sm mono" type="text" placeholder="Password" />
@@ -419,6 +424,19 @@
               <div class="kpi-val" id="kpiPoe">0.0 W</div>
               <div class="kpi-sub" id="kpiPoeSub">0 powered ports</div>
             </div>
+          </div>
+
+          <!-- Dedicated Fortinet Network Management Section (Firewall & FortiSwitch) -->
+          <div class="forti-section hidden" id="fortiSection">
+            <div class="forti-sec-head">
+              <div class="forti-sec-title">
+                <span class="forti-shield-dot"></span>
+                <strong>Fortinet Network Management</strong>
+                <span class="forti-sec-sub" id="fortiSectionSub">Firewall &amp; FortiSwitch</span>
+              </div>
+              <span class="forti-count-pill" id="fortiCountPill">0 devices</span>
+            </div>
+            <div class="forti-grid" id="fortiGrid"></div>
           </div>
 
           <!-- Switch Selector Strip -->

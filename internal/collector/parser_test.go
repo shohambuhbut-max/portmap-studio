@@ -151,3 +151,104 @@ func TestPDUStringNilAndMikroTikLLDP(t *testing.T) {
 		t.Fatalf("LLDP leaked onto unrelated transit device: %+v", other)
 	}
 }
+
+func TestFortinetClassificationCLIAndInventory(t *testing.T) {
+	// Verify new Fortinet OUIs
+	for _, mac := range []string{"08:5B:0E:11:22:33", "D4:76:A0:11:22:33", "80:80:2C:11:22:33", "AC:71:2E:11:22:33"} {
+		if !IsFortinetMAC(mac) {
+			t.Fatalf("expected %s to be recognized as Fortinet OUI", mac)
+		}
+	}
+
+	// Verify SNMP model/role classification from serial numbers & sysObjID
+	r1, m1 := classifyFortinetSNMP(".1.3.6.1.4.1.12356.101.1.1004", "", "FG100FTK22001234", "FG-MAIN")
+	if r1 != "firewall" || m1 != "FortiGate 100F" {
+		t.Fatalf("unexpected FortiGate classification: role=%q model=%q", r1, m1)
+	}
+	r2, m2 := classifyFortinetSNMP(".1.3.6.1.4.1.12356.106.1.124", "", "S124FF5921001234", "FSW-CORE")
+	if r2 != "fortiswitch" || m2 != "FortiSwitch 124F-FPOE" {
+		t.Fatalf("unexpected FortiSwitch classification: role=%q model=%q", r2, m2)
+	}
+	r3, m3 := classifyFortinetSNMP(".1.3.6.1.4.1.12356.106.1.248", "", "S248EP3X21001111", "")
+	if r3 != "fortiswitch" || m3 != "FortiSwitch 248E-POE" {
+		t.Fatalf("unexpected FortiSwitch 248E classification: role=%q model=%q", r3, m3)
+	}
+
+	// Verify FortiOS physical interface & FortiSwitch MAC list CLI parsers
+	physSample := `
+== [wan1]
+    mode: static
+    status: up
+    speed: 1000Mbps (Duplex: full)
+== [internal1]
+    mode: static
+    status: up
+    speed: 1000Mbps (Duplex: full)
+== [npu0_vlink0]
+    status: up
+== [ssl.root]
+    status: up
+`
+	ports := parseFortinetPhysicalInterfaces(physSample)
+	if len(ports) != 2 || ports[0].Name != "wan1" || ports[1].Name != "internal1" || ports[1].SpeedLabel != "1G" {
+		t.Fatalf("unexpected FortiOS physical interfaces: %+v", ports)
+	}
+
+	macSample := `
+MAC: 04:ee:cd:7b:17:cf  VLAN: 10  Port: port3(port-id 3)  Flags: 0x000320c0
+MAC: 54:a4:93:00:00:01  VLAN: 1   Port: port24(port-id 24) Flags: 0x000320c0
+`
+	macs := parseFortiSwitchMACList(macSample)
+	if len(macs) != 2 || macs[0].MAC != "04:EE:CD:7B:17:CF" || macs[0].PortNum != 3 || macs[1].PortNum != 24 {
+		t.Fatalf("unexpected FortiSwitch MAC entries: %+v", macs)
+	}
+
+	// Verify BuildFortiInventory combines scanned FortiGate + FortiLink FortiSwitch + passive LLDP FortiSwitch without duplicates
+	sum := &models.ScanSummary{
+		Switches: []models.SwitchResult{
+			{
+				ID: "fg-1", Name: "FG-100F-CORE", Host: "192.168.12.1", DeviceRole: "firewall", IsFortinet: true,
+				Manufacturer: "Fortinet", Model: "FortiGate 100F", SerialNumber: "FG100FTK22001234",
+				BaseMAC: "08:5B:0E:AA:00:01", Success: true, TotalPorts: 16, ActivePorts: 5,
+			},
+			{
+				ID: "sw-1", Name: "rekuz-1", Host: "192.168.12.10", Manufacturer: "Advice", BaseMAC: "54:A4:93:00:00:01", Success: true,
+				Ports: []models.PortInfo{
+					{
+						PortNumber: 1, ShortLabel: "1", SpeedLabel: "1G", IsUplink: true,
+						LLDP: &models.LLDPNeighbor{
+							ChassisID: "08:5B:0E:AA:00:01", SystemName: "FG-100F-CORE",
+							SystemDesc: "Fortinet FortiGate 100F", ManagementIP: "192.168.12.1", RemotePort: "internal1",
+						},
+					},
+					{
+						PortNumber: 2, ShortLabel: "2", SpeedLabel: "1G", IsUplink: true,
+						LLDP: &models.LLDPNeighbor{
+							ChassisID: "D4:76:A0:BB:00:02", SystemName: "FSW-CORE-01",
+							SystemDesc: "FortiSwitch-124F-POE v7.4.3", ManagementIP: "192.168.12.2", RemotePort: "port24",
+						},
+					},
+				},
+			},
+		},
+	}
+	managed := map[string][]models.FortiDevice{
+		"fg-1": {
+			{
+				ID: "fortilink-s108ep", Name: "FSW-GATE-02", Role: "FortiSwitch", RoleKey: "fortiswitch",
+				Host: "169.254.1.3", Manufacturer: "Fortinet", Model: "FortiSwitch 108E-POE",
+				SerialNumber: "S108EP5921005555", Status: "Online (FortiLink)", ConnectedVia: "FortiLink via FG-100F-CORE",
+			},
+		},
+	}
+	inv := BuildFortiInventory(sum, managed)
+	if len(inv) != 3 {
+		t.Fatalf("expected 3 deduplicated Fortinet devices (1 Firewall + 2 FortiSwitches), got %d: %+v", len(inv), inv)
+	}
+	if inv[0].RoleKey != "firewall" || inv[0].Host != "192.168.12.1" {
+		t.Fatalf("expected Firewall first, got %+v", inv[0])
+	}
+	if inv[1].RoleKey != "fortiswitch" || inv[2].RoleKey != "fortiswitch" {
+		t.Fatalf("expected 2 FortiSwitches after Firewall, got %+v", inv[1:])
+	}
+}

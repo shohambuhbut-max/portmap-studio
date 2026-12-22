@@ -91,6 +91,20 @@ func DiscoverSwitches(ctx context.Context, cidrs []string, community string) []m
 	pWG.Wait()
 
 	sort.Slice(found, func(i, j int) bool {
+		roleRank := func(r string) int {
+			switch r {
+			case "firewall":
+				return 0
+			case "fortiswitch":
+				return 1
+			default:
+				return 2
+			}
+		}
+		ri, rj := roleRank(found[i].DeviceRole), roleRank(found[j].DeviceRole)
+		if ri != rj {
+			return ri < rj
+		}
 		return compareIPv4(found[i].Host, found[j].Host)
 	})
 	return found
@@ -133,9 +147,18 @@ func probeSNMPSwitch(ctx context.Context, ip, mac, community string) (models.Dis
 		return models.DiscoveredSwitch{}, false
 	}
 
-	// Check if it's an Advice / managed switch (not a printer, ADAM I/O module, or Windows PC)
+	// Check if it's a Fortinet core device (FortiGate Firewall / FortiSwitch) or a managed switch
+	// (skipping printers, ADAM I/O modules, and Windows PCs).
 	dl := strings.ToLower(sysDescr)
-	isSwitch := strings.HasPrefix(mac, "54:A4:93") ||
+	isForti := isFortinetSysObjID(sysObjID) ||
+		IsFortinetMAC(mac) ||
+		strings.Contains(dl, "fortigate") ||
+		strings.Contains(dl, "fortiswitch") ||
+		strings.Contains(dl, "fortinet") ||
+		strings.Contains(dl, "fortios")
+
+	isSwitch := isForti ||
+		strings.HasPrefix(mac, "54:A4:93") ||
 		strings.HasPrefix(sysObjID, ".1.3.6.1.4.1.5205.") ||
 		strings.Contains(dl, "switch") ||
 		strings.Contains(dl, "advice") ||
@@ -153,7 +176,37 @@ func probeSNMPSwitch(ctx context.Context, ip, mac, community string) (models.Dis
 	}
 
 	model, _ := extractModelFirmware(sysDescr)
-	if strings.HasPrefix(sysObjID, ".1.3.6.1.4.1.5205.") {
+	mfg := ""
+	role := "switch"
+
+	if isForti {
+		mfg = "Fortinet"
+		serial := ""
+		if fr, ferr := g.Get([]string{oidFnSysSerial, oidFsSysSerial, oidFgSysVersion, oidFsSysVersion}); ferr == nil {
+			for _, pdu := range fr.Variables {
+				val := pduString(pdu)
+				if val == "" {
+					continue
+				}
+				switch pdu.Name {
+				case oidFnSysSerial, oidFsSysSerial:
+					if serial == "" {
+						serial = val
+					}
+				case oidFsSysVersion:
+					role = "fortiswitch"
+				case oidFgSysVersion:
+					if role == "switch" {
+						role = "firewall"
+					}
+				}
+			}
+		}
+		r, m := classifyFortinetSNMP(sysObjID, sysDescr, serial, sysName)
+		role = r
+		model = m
+	} else if strings.HasPrefix(sysObjID, ".1.3.6.1.4.1.5205.") {
+		mfg = "Advice"
 		mOID := sysObjID + ".1.1.1.2.0"
 		if er, eerr := g.Get([]string{mOID}); eerr == nil && len(er.Variables) > 0 {
 			if m := pduString(er.Variables[0]); m != "" && !strings.Contains(strings.ToLower(m), "nosuch") {
@@ -164,13 +217,23 @@ func probeSNMPSwitch(ctx context.Context, ip, mac, community string) (models.Dis
 
 	name := sysName
 	if name == "" {
-		name = "ADV-" + ip[strings.LastIndex(ip, ".")+1:]
+		lastOct := ip[strings.LastIndex(ip, ".")+1:]
+		switch role {
+		case "firewall":
+			name = "FG-" + lastOct
+		case "fortiswitch":
+			name = "FSW-" + lastOct
+		default:
+			name = "SW-" + lastOct
+		}
 	}
 
 	return models.DiscoveredSwitch{
 		Host:         ip,
 		Name:         name,
 		MAC:          mac,
+		Manufacturer: mfg,
+		DeviceRole:   role,
 		Model:        model,
 		Location:     sysLoc,
 		SysDescr:     sysDescr,

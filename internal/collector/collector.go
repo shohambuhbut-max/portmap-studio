@@ -244,6 +244,7 @@ func RunScan(ctx context.Context, req models.ScanRequest, sink ProgressSink) *mo
 	}
 
 	uniqueMACs := make(map[string]bool)
+	managedFortiBySwitch := make(map[string][]models.FortiDevice)
 
 	for i, t := range req.Switches {
 		res := models.SwitchResult{
@@ -275,7 +276,27 @@ func RunScan(ctx context.Context, req models.ScanRequest, sink ProgressSink) *mo
 		res.Location = raw.Location
 		res.PoEBudgetWatts = raw.PoEBudgetWatts
 		res.Warnings = raw.Warnings
-		if raw.SysName != "" && (res.Name == res.Host || strings.HasPrefix(res.Name, "ADV-") || strings.HasPrefix(res.Name, "Advice-")) {
+		res.DeviceRole = raw.DeviceRole
+		res.IsFortinet = raw.IsFortinet || IsFortinetSwitchResult(res)
+		if res.IsFortinet && (res.DeviceRole == "" || res.DeviceRole == "switch") {
+			r, m := fingerprint.ParseFortinetModel(res.Model + " " + res.SerialNumber + " " + res.SysDescr + " " + res.Name)
+			if r != "" {
+				res.DeviceRole = r
+			} else {
+				res.DeviceRole = "fortiswitch"
+			}
+			if m != "" && (res.Model == "" || res.Model == "Managed Switch") {
+				res.Model = m
+			}
+		}
+		if res.DeviceRole == "" {
+			res.DeviceRole = "switch"
+		}
+		if len(raw.ManagedFortiSwitches) > 0 {
+			managedFortiBySwitch[res.ID] = raw.ManagedFortiSwitches
+			emitLog(sink, "ok", fmt.Sprintf("[%s] Discovered %d FortiLink-managed FortiSwitch(es)", res.Name, len(raw.ManagedFortiSwitches)))
+		}
+		if raw.SysName != "" && (res.Name == res.Host || strings.HasPrefix(res.Name, "ADV-") || strings.HasPrefix(res.Name, "Advice-") || strings.HasPrefix(res.Name, "SW-") || strings.HasPrefix(res.Name, "FG-") || strings.HasPrefix(res.Name, "FSW-")) {
 			res.Name = raw.SysName
 		}
 
@@ -358,7 +379,8 @@ func RunScan(ctx context.Context, req models.ScanRequest, sink ProgressSink) *mo
 							continue
 						}
 						isDirectLLDP := chassisMAC != "" && oui.NormalizeMAC(d.MAC) == chassisMAC
-						if (isDirectLLDP || isLikelyWirelessLinkDevice(d)) && (d.Model == "" || d.Hostname == "") {
+						isForti := IsFortinetMAC(d.MAC) || strings.Contains(strings.ToLower(d.Vendor+" "+d.DeviceHint+" "+d.Model), "forti")
+						if (isDirectLLDP || isLikelyWirelessLinkDevice(d) || isForti) && (d.Model == "" || d.Hostname == "") {
 							seenProbe[d.PrimaryIP] = true
 							probeIPs = append(probeIPs, d.PrimaryIP)
 						}
@@ -389,6 +411,25 @@ func RunScan(ctx context.Context, req models.ScanRequest, sink ProgressSink) *mo
 				}
 			}
 		}
+	}
+
+	// Phase 4c: Order Fortinet management devices first (Firewall -> FortiSwitch -> Access Switches)
+	// and build the unified Fortinet Network Management inventory (scanned + FortiLink + passively detected).
+	sort.SliceStable(summary.Switches, func(i, j int) bool {
+		swRank := func(sw models.SwitchResult) int {
+			if !IsFortinetSwitchResult(sw) {
+				return 2
+			}
+			if sw.DeviceRole == "firewall" {
+				return 0
+			}
+			return 1
+		}
+		return swRank(summary.Switches[i]) < swRank(summary.Switches[j])
+	})
+	summary.FortiDevices = BuildFortiInventory(summary, managedFortiBySwitch)
+	if len(summary.FortiDevices) > 0 {
+		emitLog(sink, "ok", fmt.Sprintf("Recognized %d Fortinet network management device(s) (Firewall / FortiSwitch)", len(summary.FortiDevices)))
 	}
 
 	// Phase 5: Re-harvest Windows local ARP cache after all switch/HTTP/ONVIF/ICMP traffic,
@@ -757,6 +798,7 @@ func applyFingerprintToDevice(d *models.ConnectedDevice, lldp *models.LLDPNeighb
 				strings.Contains(d.Vendor, "Realtek") ||
 				strings.Contains(d.Vendor, "ADAM") ||
 				strings.Contains(d.Vendor, "Sunell") ||
+				id.Manufacturer == "Fortinet" ||
 				id.Manufacturer == "Hikvision" ||
 				id.Manufacturer == "Rhodium" ||
 				id.Manufacturer == "Balter" ||
@@ -870,6 +912,8 @@ func splitManufacturerModel(rawModel, sysDescr, baseMAC string) (string, string)
 
 	mfg := ""
 	switch {
+	case IsFortinetMAC(baseMAC) || strings.Contains(dl, "fortinet") || strings.Contains(dl, "fortigate") || strings.Contains(dl, "fortiswitch") || strings.Contains(dl, "fortiwifi"):
+		mfg = "Fortinet"
 	case strings.HasPrefix(strings.ToUpper(baseMAC), "54:A4:93") || strings.Contains(dl, "advice") || strings.HasPrefix(strings.ToUpper(m), "ADV-") || strings.HasPrefix(strings.ToUpper(m), "GIS"):
 		mfg = "Advice"
 	case strings.Contains(dl, "netgear") || strings.HasPrefix(strings.ToUpper(m), "GS1"):
@@ -895,8 +939,9 @@ func splitManufacturerModel(rawModel, sysDescr, baseMAC string) (string, string)
 	}
 
 	// Strip leading manufacturer prefix from model so Manufacturer="Advice" and Model="GIS8UP2X360"
+	// (keep "FortiGate ..." / "FortiSwitch ..." product names intact when Manufacturer="Fortinet")
 	cleanModel := m
-	for _, pref := range []string{"Advice Electronics ", "Advice ", "Netgear ", "NETGEAR ", "Cisco ", "Planet ", "Edgecore ", "HPE ", "Aruba "} {
+	for _, pref := range []string{"Fortinet ", "Advice Electronics ", "Advice ", "Netgear ", "NETGEAR ", "Cisco ", "Planet ", "Edgecore ", "HPE ", "Aruba "} {
 		if strings.HasPrefix(cleanModel, pref) {
 			cleanModel = strings.TrimSpace(strings.TrimPrefix(cleanModel, pref))
 			break

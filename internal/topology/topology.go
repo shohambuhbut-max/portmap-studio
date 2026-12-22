@@ -78,13 +78,25 @@ func Build(summary *models.ScanSummary) *Graph {
 	byMAC := make(map[string]string)  // normalized MAC -> nodeID
 	byName := make(map[string]string) // lowercase name/sysName -> nodeID
 
-	// 1. Add all scanned switches as nodes
+	// 1. Add all scanned switches (and scanned Fortinet Firewalls / FortiSwitches) as nodes
 	for _, sw := range summary.Switches {
 		nid := "sw:" + sw.ID
 		tower := extractTowerGroup(sw.Name, sw.Location)
+		kind := "switch"
+		devType := "Switch"
+		tier := 1
+		if sw.DeviceRole == "firewall" {
+			kind = "core"
+			devType = "Firewall (FortiGate)"
+			tower = "FORTINET CORE"
+			tier = 0
+		} else if sw.DeviceRole == "fortiswitch" || sw.IsFortinet {
+			devType = "FortiSwitch"
+			tower = "FORTINET CORE"
+		}
 		n := Node{
 			ID:             nid,
-			Kind:           "switch",
+			Kind:           kind,
 			SwitchID:       sw.ID,
 			Label:          sw.Name,
 			SubLabel:       sw.Host,
@@ -92,10 +104,10 @@ func Build(summary *models.ScanSummary) *Graph {
 			MAC:            oui.NormalizeMAC(sw.BaseMAC),
 			Manufacturer:   sw.Manufacturer,
 			Model:          sw.Model,
-			DeviceType:     "Switch",
+			DeviceType:     devType,
 			Location:       sw.Location,
 			TowerGroup:     tower,
-			Tier:           1,
+			Tier:           tier,
 			ActivePorts:    sw.ActivePorts,
 			TotalPorts:     sw.TotalPorts,
 			AccessDevices:  sw.AccessMACs,
@@ -233,6 +245,22 @@ func Build(summary *models.ScanSummary) *Graph {
 		if _, exists := byID[nid]; exists {
 			return nid
 		}
+		devType := "Core / Upstream Switch"
+		towerGrp := "CORE"
+		extHay := strings.ToLower(label + " " + model + " " + mfg)
+		if strings.Contains(extHay, "fortiswitch") {
+			devType = "FortiSwitch"
+			towerGrp = "FORTINET CORE"
+			if mfg == "" {
+				mfg = "Fortinet"
+			}
+		} else if strings.Contains(extHay, "fortigate") || strings.Contains(extHay, "fortinet") || strings.Contains(extHay, "fortiwifi") {
+			devType = "Firewall (FortiGate)"
+			towerGrp = "FORTINET CORE"
+			if mfg == "" {
+				mfg = "Fortinet"
+			}
+		}
 		n := Node{
 			ID:           nid,
 			Kind:         "core",
@@ -242,8 +270,8 @@ func Build(summary *models.ScanSummary) *Graph {
 			MAC:          cmac,
 			Manufacturer: mfg,
 			Model:        model,
-			DeviceType:   "Core / Upstream Switch",
-			TowerGroup:   "CORE",
+			DeviceType:   devType,
+			TowerGroup:   towerGrp,
 			Tier:         0,
 			Success:      true,
 		}

@@ -259,3 +259,25 @@ func TestHikvisionSADP_SSDP_ISAPI(t *testing.T) {
 	cancel()
 	_ = probeSADPUnicastBatch(ctx, []string{"127.0.0.1"}, NewStore())
 }
+
+func TestFortinetModelAndTLSCert(t *testing.T) {
+	if r, m := ParseFortinetModel("FG100FTK22001234"); r != "firewall" || m != "FortiGate 100F" {
+		t.Fatalf("expected firewall / FortiGate 100F, got %q / %q", r, m)
+	}
+	if r, m := ParseFortinetModel("FG-100F-CORE"); r != "firewall" || m != "FortiGate 100F" {
+		t.Fatalf("expected firewall / FortiGate 100F for FG-100F-CORE, got %q / %q", r, m)
+	}
+	if r, m := ParseFortinetModel("S124FF5921001234"); r != "fortiswitch" || m != "FortiSwitch 124F-FPOE" {
+		t.Fatalf("expected fortiswitch / FortiSwitch 124F-FPOE, got %q / %q", r, m)
+	}
+	fswCert := &x509.Certificate{
+		Subject: pkix.Name{
+			CommonName:   "S124FP5921001234",
+			Organization: []string{"Fortinet"},
+		},
+	}
+	id, ok := ParseTLSCertificate("192.168.12.2", fswCert)
+	if !ok || id.Manufacturer != "Fortinet" || id.DeviceType != "FortiSwitch" || id.Model != "FortiSwitch 124F-POE" {
+		t.Fatalf("unexpected FortiSwitch TLS identity: %+v", id)
+	}
+}

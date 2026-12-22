@@ -343,7 +343,21 @@ func BuildDemoSummary() *models.ScanSummary {
 		TotalSwitches: len(switches),
 		SuccessCount:  len(switches),
 		ARPCacheSize:  34,
-		Switches:      switches,
+		FortiDevices: []models.FortiDevice{
+			{
+				ID:           "forti-demo-fg100f",
+				Name:         "FG-100F-CORE",
+				Role:         "Firewall (FortiGate)",
+				RoleKey:      "firewall",
+				Host:         "10.10.1.1",
+				MAC:          "08:5B:0E:A1:10:01",
+				Manufacturer: "Fortinet",
+				Model:        "FortiGate 100F",
+				Status:       "Detected (LLDP)",
+				ConnectedVia: "SW-CORE-01 Port 1 (1G) -> internal1",
+			},
+		},
+		Switches: switches,
 	}
 	uniq := make(map[string]bool)
 	for _, s := range switches {

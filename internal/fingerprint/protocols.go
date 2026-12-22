@@ -722,9 +722,23 @@ func ParseTLSCertificate(ip string, cert *x509.Certificate) (DeviceIdentity, boo
 		id.Manufacturer = "Axis"
 	case strings.Contains(combined, "ubiquiti") || strings.Contains(combined, "ubnt"):
 		id.Manufacturer = "Ubiquiti"
+	case strings.Contains(combined, "fortiswitch"):
+		id.Manufacturer = "Fortinet"
+		id.DeviceType = "FortiSwitch"
+		if _, m := ParseFortinetModel(cn + " " + org + " " + strings.Join(cert.DNSNames, " ")); m != "" {
+			id.Model = m
+		}
 	case strings.Contains(combined, "fortinet") || strings.Contains(combined, "fortigate"):
 		id.Manufacturer = "Fortinet"
-		id.DeviceType = "Firewall"
+		role, m := ParseFortinetModel(cn + " " + org + " " + strings.Join(cert.DNSNames, " "))
+		if m != "" {
+			id.Model = m
+		}
+		if role == "fortiswitch" {
+			id.DeviceType = "FortiSwitch"
+		} else {
+			id.DeviceType = "Firewall"
+		}
 	case strings.Contains(combined, "synology"):
 		id.Manufacturer = "Synology"
 		id.DeviceType = "NAS / Storage"
@@ -900,7 +914,9 @@ func ClassifyHostByName(name string) string {
 		return "Access Point"
 	case strings.HasPrefix(n, "ups-"):
 		return "UPS"
-	case strings.HasPrefix(n, "fw-") || strings.Contains(n, "fortigate"):
+	case strings.HasPrefix(n, "fsw-") || strings.HasPrefix(n, "fs-") || strings.Contains(n, "fortiswitch"):
+		return "FortiSwitch"
+	case strings.HasPrefix(n, "fw-") || strings.HasPrefix(n, "fg-") || strings.HasPrefix(n, "fgt-") || strings.Contains(n, "fortigate"):
 		return "Firewall"
 	}
 	return ""

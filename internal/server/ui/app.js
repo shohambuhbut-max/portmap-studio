@@ -513,8 +513,9 @@
         if (state.switches.some((x) => x.host === sw.host)) continue;
         state.switches.push({
           id: "sw-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6) + added,
-          name: sw.name || `ADV-${sw.host.split(".").pop()}`,
+          name: sw.name || `SW-${sw.host.split(".").pop()}`,
           host: sw.host,
+          deviceRole: sw.deviceRole || "switch",
           protocol: d.protocol,
           username: d.username,
           password: d.password,
@@ -627,10 +628,13 @@
         const ledCls = ts.state || "";
         const msgCls = ts.state === "ok" ? "ok" : ts.state === "err" ? "err" : "";
         const msg = ts.msg || (s.snmpVersion === "3" ? `SNMPv3 (${s.snmpv3User || "—"})` : `Comm: ${s.snmpCommunity || "public"} • User: ${s.username || "admin"}`);
+        const roleBadge = s.deviceRole === "firewall"
+          ? `<span class="badge badge-forti-fw">FIREWALL</span> `
+          : (s.deviceRole === "fortiswitch" ? `<span class="badge badge-forti-sw">FORTISWITCH</span> ` : "");
         return `
           <div class="switch-row">
             <span class="sw-led ${ledCls}"></span>
-            <div class="sw-name" title="${esc(s.name)}">${esc(s.name)}</div>
+            <div class="sw-name" title="${esc(s.name)}">${roleBadge}${esc(s.name)}</div>
             <div class="sw-host">${esc(s.host)}</div>
             <div class="sw-proto">${esc(s.protocol || "auto")}</div>
             <div class="sw-test-msg ${msgCls}" title="${esc(msg)}">${esc(msg)}</div>
@@ -1081,6 +1085,7 @@
     updateSnapshotBanner();
 
     renderKPIs();
+    renderFortinetSection();
     renderSwitchTabs();
     renderRackVisualizer();
     renderPortInspector();
@@ -1121,6 +1126,190 @@
     $("kpiPoeSub").textContent = `${poePorts} PoE active port(s)`;
   }
 
+  function isFortinetSwitchUI(sw) {
+    if (!sw) return false;
+    if (sw.isFortinet || sw.deviceRole === "firewall" || sw.deviceRole === "fortiswitch") return true;
+    if (String(sw.manufacturer || "").toLowerCase() === "fortinet") return true;
+    const hay = `${sw.model || ""} ${sw.sysDescr || ""} ${sw.serialNumber || ""}`.toLowerCase();
+    if (hay.includes("fortigate") || hay.includes("fortiswitch") || hay.includes("fortinet") || hay.includes("fortiwifi")) return true;
+    const mac = normMacUI(sw.baseMac);
+    return ["00:09:0F", "08:5B:0E", "70:4C:A5", "80:80:2C", "90:6C:AC", "AC:71:2E", "D4:76:A0", "E8:1C:BA"].includes(mac.slice(0, 8));
+  }
+
+  function getFortiDevicesUI(summary) {
+    if (!summary) return [];
+    if (summary.fortiDevices && summary.fortiDevices.length) return summary.fortiDevices;
+    // Live fallback for older saved snapshots that predate summary.fortiDevices
+    const fortinetOUIs = new Set(["00:09:0F", "08:5B:0E", "70:4C:A5", "80:80:2C", "90:6C:AC", "AC:71:2E", "D4:76:A0", "E8:1C:BA"]);
+    const out = [];
+    const seen = new Set();
+    const addIfNew = (fd) => {
+      const key = (normMacUI(fd.mac) || fd.host || fd.name || "").toLowerCase();
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      out.push(fd);
+    };
+    for (const sw of (summary.switches || [])) {
+      if (isFortinetSwitchUI(sw)) {
+        const isFw = sw.deviceRole === "firewall" || /fortigate|fortiwifi/i.test(`${sw.model} ${sw.sysDescr} ${sw.name}`);
+        addIfNew({
+          id: "sw-" + sw.id,
+          name: sw.name,
+          role: isFw ? "Firewall (FortiGate)" : "FortiSwitch",
+          roleKey: isFw ? "firewall" : "fortiswitch",
+          host: sw.host,
+          mac: normMacUI(sw.baseMac),
+          manufacturer: "Fortinet",
+          model: sw.model,
+          firmware: sw.firmware,
+          serialNumber: sw.serialNumber,
+          status: sw.success ? "Scanned" : "Scan Failed",
+          switchId: sw.id,
+          totalPorts: sw.totalPorts,
+          activePorts: sw.activePorts,
+          totalPoeWatts: sw.totalPoeWatts,
+        });
+      }
+    }
+    for (const sw of (summary.switches || [])) {
+      if (!sw.success) continue;
+      for (const p of (sw.ports || [])) {
+        const pDesc = `${sw.name} Port ${p.shortLabel || p.name}`;
+        if (p.lldp) {
+          const hay = `${p.lldp.systemName || ""} ${p.lldp.systemDesc || ""}`.toLowerCase();
+          const cm = normMacUI(p.lldp.chassisId);
+          if (hay.includes("forti") || fortinetOUIs.has(cm.slice(0, 8))) {
+            const isSw = hay.includes("fortiswitch") || hay.includes("switch");
+            addIfNew({
+              id: "forti-" + (cm || p.lldp.managementIp || p.lldp.systemName),
+              name: p.lldp.systemName || p.lldp.managementIp || "Fortinet",
+              role: isSw ? "FortiSwitch" : "Firewall (FortiGate)",
+              roleKey: isSw ? "fortiswitch" : "firewall",
+              host: p.lldp.managementIp || "",
+              mac: cm,
+              manufacturer: "Fortinet",
+              model: (p.lldp.systemDesc || "").split(",")[0] || (isSw ? "FortiSwitch" : "FortiGate"),
+              status: "Detected (LLDP)",
+              connectedVia: p.lldp.remotePort ? `${pDesc} -> ${p.lldp.remotePort}` : pDesc,
+            });
+          }
+        }
+        for (const d of (p.devices || [])) {
+          const hay = `${d.vendor || ""} ${d.model || ""} ${d.hostname || ""} ${d.deviceHint || ""}`.toLowerCase();
+          const dm = normMacUI(d.mac);
+          if (hay.includes("forti") || fortinetOUIs.has(dm.slice(0, 8))) {
+            const isSw = hay.includes("fortiswitch");
+            addIfNew({
+              id: "forti-" + (dm || d.primaryIp),
+              name: d.hostname || d.model || d.primaryIp || "Fortinet",
+              role: isSw ? "FortiSwitch" : "Firewall (FortiGate)",
+              roleKey: isSw ? "fortiswitch" : "firewall",
+              host: d.primaryIp || "",
+              mac: dm,
+              manufacturer: "Fortinet",
+              model: d.model || (isSw ? "FortiSwitch" : "FortiGate"),
+              status: "Detected (Network)",
+              connectedVia: pDesc,
+            });
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  function renderFortinetSection() {
+    const sec = $("fortiSection");
+    const grid = $("fortiGrid");
+    if (!sec || !grid) return;
+    const devs = getFortiDevicesUI(state.summary);
+    if (!devs.length) {
+      sec.classList.add("hidden");
+      grid.innerHTML = "";
+      return;
+    }
+    sec.classList.remove("hidden");
+    const fwCount = devs.filter((d) => d.roleKey === "firewall").length;
+    const swCount = devs.filter((d) => d.roleKey === "fortiswitch").length;
+    const subParts = [];
+    if (fwCount) subParts.push(`${fwCount} Firewall${fwCount === 1 ? "" : "s"}`);
+    if (swCount) subParts.push(`${swCount} FortiSwitch${swCount === 1 ? "" : "es"}`);
+    $("fortiSectionSub").textContent = subParts.join(" • ") || "Core Management";
+    $("fortiCountPill").textContent = `${devs.length} device${devs.length === 1 ? "" : "s"}`;
+
+    grid.innerHTML = devs.map((fd, idx) => {
+      const isFw = fd.roleKey === "firewall";
+      const roleCls = isFw ? "badge-forti-fw" : "badge-forti-sw";
+      const roleTxt = isFw ? "FIREWALL" : "FORTISWITCH";
+      const metaParts = [];
+      if (fd.model) metaParts.push(fd.model);
+      if (fd.firmware) metaParts.push(`FW ${cleanMetaUI(fd.firmware)}`);
+      if (fd.serialNumber) metaParts.push(`SN ${cleanMetaUI(fd.serialNumber)}`);
+      const portMeta = fd.totalPorts > 0
+        ? `${fd.activePorts}/${fd.totalPorts} ports up${fd.totalPoeWatts > 0 ? " • " + fd.totalPoeWatts.toFixed(1) + "W PoE" : ""}`
+        : (fd.connectedVia ? `Via ${fd.connectedVia}` : "");
+      const alreadyListed = fd.host && state.switches.some((x) => x.host === fd.host);
+      const actionBtn = fd.switchId
+        ? `<button class="btn btn-xs btn-outline forti-act-open" data-swid="${esc(fd.switchId)}">Inspect Ports</button>`
+        : (fd.host && !alreadyListed
+          ? `<button class="btn btn-xs btn-outline forti-act-add" data-fidx="${idx}" title="Add this Fortinet device to Setup scan list">+ Add to Scan</button>`
+          : `<span class="badge badge-hint">${esc(fd.status || "Detected")}</span>`);
+      return `
+        <div class="forti-card ${fd.switchId && state.selectedSwitchId === fd.switchId ? "active" : ""}">
+          <div class="forti-card-top">
+            <span class="badge ${roleCls}">${roleTxt}</span>
+            <strong class="forti-card-name" title="${esc(fd.name)}">${esc(fd.name || fd.model || roleTxt)}</strong>
+            ${fd.host ? `<span class="mono copyable forti-card-ip" data-copy="${esc(fd.host)}" title="Click to copy IP">${esc(fd.host)}</span>` : ""}
+          </div>
+          <div class="forti-card-meta">${esc(metaParts.join(" • ") || "Fortinet")}</div>
+          <div class="forti-card-foot">
+            <span class="mono forti-card-mac">${esc(fd.mac || portMeta || fd.status || "")}${fd.mac && portMeta ? " • " + esc(portMeta) : ""}</span>
+            ${actionBtn}
+          </div>
+        </div>`;
+    }).join("");
+
+    grid.querySelectorAll(".copyable").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        e.stopPropagation();
+        copyText(el.dataset.copy, `Copied ${el.dataset.copy}`);
+      });
+    });
+    grid.querySelectorAll(".forti-act-open").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.selectedSwitchId = btn.dataset.swid;
+        state.selectedPortName = null;
+        renderFortinetSection();
+        renderSwitchTabs();
+        renderRackVisualizer();
+        renderPortInspector();
+        renderPortTable();
+      });
+    });
+    grid.querySelectorAll(".forti-act-add").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const fd = devs[Number(btn.dataset.fidx)];
+        if (!fd || !fd.host) return;
+        const d = getDefaultCreds();
+        state.switches.push({
+          id: "sw-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
+          name: fd.name || (fd.roleKey === "firewall" ? `FG-${fd.host.split(".").pop()}` : `FSW-${fd.host.split(".").pop()}`),
+          host: fd.host,
+          deviceRole: fd.roleKey || "firewall",
+          protocol: d.protocol,
+          username: d.username,
+          password: d.password,
+          snmpVersion: d.snmpVersion,
+          snmpCommunity: d.snmpCommunity,
+        });
+        renderSwitchList();
+        renderFortinetSection();
+        updateBadges();
+        toast(`Added ${fd.name || fd.host} to Setup scan list.`, "ok");
+      });
+    });
+  }
+
   function renderSwitchTabs() {
     const s = state.summary;
     const el = $("switchTabs");
@@ -1128,7 +1317,7 @@
     let html = `
       <div class="sw-tab ${allCls}" data-sw="ALL">
         <div>
-          <div class="sw-tab-title">All Switches (${s.switches.length})</div>
+          <div class="sw-tab-title">All Devices (${s.switches.length})</div>
           <div class="sw-tab-meta">${s.totalDevices} devices &bull; ${s.totalPorts} ports</div>
         </div>
       </div>`;
@@ -1137,14 +1326,19 @@
       const act = state.selectedSwitchId === sw.id ? "active" : "";
       const errCls = sw.success ? "" : "sw-tab-err";
       const led = sw.success ? "ok" : "err";
+      const isForti = isFortinetSwitchUI(sw);
+      const fortiCls = isForti ? "sw-tab-forti" : "";
+      const roleTag = isForti
+        ? (sw.deviceRole === "firewall" ? `<span class="badge badge-forti-fw">FW</span> ` : `<span class="badge badge-forti-sw">FSW</span> `)
+        : "";
       const meta = sw.success
         ? `${sw.host} • ${sw.activePorts}/${sw.totalPorts} up • ${sw.protocolUsed}`
         : `${sw.host} • FAILED`;
       html += `
-        <div class="sw-tab ${act} ${errCls}" data-sw="${esc(sw.id)}">
+        <div class="sw-tab ${act} ${errCls} ${fortiCls}" data-sw="${esc(sw.id)}">
           <span class="sw-led ${led}"></span>
           <div>
-            <div class="sw-tab-title">${esc(sw.name)}</div>
+            <div class="sw-tab-title">${roleTag}${esc(sw.name)}</div>
             <div class="sw-tab-meta">${esc(meta)}</div>
           </div>
         </div>`;
@@ -1166,6 +1360,7 @@
       tab.addEventListener("click", () => {
         state.selectedSwitchId = tab.dataset.sw;
         state.selectedPortName = null;
+        renderFortinetSection();
         renderSwitchTabs();
         renderRackVisualizer();
         renderPortInspector();
@@ -1846,32 +2041,83 @@
 
     const q = state.searchQuery.toLowerCase();
     const directLinks = buildDirectLinkMapUI(state.summary);
+    const fortiDevs = getFortiDevicesUI(state.summary);
     const rows = [];
     let deviceRows = 0;
 
+    // Dedicated Fortinet Network Management summary block at the top of All-Devices table
+    if (state.selectedSwitchId === "ALL" && !state.selectedPortName && state.tableFilter !== "unmatched" && fortiDevs.length > 0) {
+      const fortiRows = [];
+      for (const fd of fortiDevs) {
+        const hay = `${fd.name} ${fd.role} ${fd.host} ${fd.mac || ""} ${fd.model || ""} ${fd.serialNumber || ""} ${fd.connectedVia || ""} fortinet firewall fortiswitch`.toLowerCase();
+        if (q && !hay.includes(q)) continue;
+        const isFw = fd.roleKey === "firewall";
+        const roleBadge = isFw
+          ? `<span class="badge badge-forti-fw">Firewall</span>`
+          : `<span class="badge badge-forti-sw">FortiSwitch</span>`;
+        const statusCell = fd.totalPorts > 0
+          ? `<span class="mono">${fd.activePorts}/${fd.totalPorts} up</span>${fd.totalPoeWatts > 0 ? ` <span class="badge badge-poe">${fd.totalPoeWatts.toFixed(1)}W</span>` : ""}`
+          : `<span class="badge badge-hint">${esc(fd.status || "Detected")}</span>`;
+        const noteStr = [
+          cleanMetaUI(fd.firmware) ? `FW ${cleanMetaUI(fd.firmware)}` : "",
+          cleanMetaUI(fd.serialNumber) ? `SN ${cleanMetaUI(fd.serialNumber)}` : "",
+          fd.connectedVia ? `Via ${fd.connectedVia}` : "",
+          fd.location || "",
+        ].filter(Boolean).join(" • ");
+        fortiRows.push(`
+          <tr class="row-forti-self">
+            <td>${roleBadge}</td>
+            <td>${fd.host ? `<strong class="mono copyable" data-copy="${esc(fd.host)}" title="Click to copy IP">${esc(fd.host)}</strong>` : "&mdash;"}</td>
+            <td><strong>${esc(fd.name || fd.model || fd.role)}</strong></td>
+            <td>Fortinet</td>
+            <td class="mono"><strong>${esc(cleanMetaUI(fd.model) || fd.role)}</strong></td>
+            <td>${fd.mac ? `<span class="mono copyable" data-copy="${esc(fd.mac)}">${esc(fd.mac)}</span>` : "&mdash;"}</td>
+            <td>${statusCell}</td>
+            <td>${esc(noteStr || "—")}</td>
+          </tr>`);
+        deviceRows++;
+      }
+      if (fortiRows.length > 0) {
+        rows.push(`
+          <tr class="row-forti-banner">
+            <td colspan="8">
+              FORTINET NETWORK MANAGEMENT &mdash; FIREWALL &amp; FORTISWITCH
+              <span class="sec-meta">${fortiRows.length} management device${fortiRows.length === 1 ? "" : "s"}</span>
+            </td>
+          </tr>`);
+        rows.push(...fortiRows);
+      }
+    }
+
+    let emittedAccessDivider = false;
+    const hasFortiBlock = state.selectedSwitchId === "ALL" && (fortiDevs.length > 0 || targetSwitches.some(isFortinetSwitchUI));
+
     for (const sw of targetSwitches) {
       const swRows = [];
+      const isFortiSw = isFortinetSwitchUI(sw);
+      const swRoleLabel = isFortiSw ? (sw.deviceRole === "firewall" ? "Firewall" : "FortiSwitch") : "Switch";
+      const selfTrCls = isFortiSw ? "row-forti-self" : "row-switch-self";
 
       if (!sw.success) {
         swRows.push(`
-          <tr class="row-switch-self">
-            <td class="mono"><strong>Switch</strong></td>
+          <tr class="${selfTrCls}">
+            <td class="mono"><strong>${esc(swRoleLabel)}</strong></td>
             <td class="mono">${esc(sw.host)}</td>
             <td colspan="6" style="color:var(--danger);font-weight:600">Connection failed: ${esc(sw.error)}</td>
           </tr>`);
       } else {
-        // Row 1 of section: the Switch itself (unless filtering to a single port or unmatched MACs)
-        const mfg = sw.manufacturer || "Advice";
-        const swModelClean = cleanMetaUI(sw.model) || "Managed Switch";
+        // Row 1 of section: the Switch / Firewall itself (unless filtering to a single port or unmatched MACs)
+        const mfg = isFortiSw ? "Fortinet" : (sw.manufacturer || "Advice");
+        const swModelClean = cleanMetaUI(sw.model) || (isFortiSw ? swRoleLabel : "Managed Switch");
         const swFwClean = cleanMetaUI(sw.firmware);
         const swSnClean = cleanMetaUI(sw.serialNumber);
-        const swHay = `${sw.name} ${sw.location || ""} ${sw.host} ${mfg} ${swModelClean} ${sw.baseMac} switch`.toLowerCase();
+        const swHay = `${sw.name} ${sw.location || ""} ${sw.host} ${mfg} ${swModelClean} ${sw.baseMac} ${swRoleLabel} switch`.toLowerCase();
         if (!state.selectedPortName && state.tableFilter !== "unmatched" && (!q || swHay.includes(q))) {
           swRows.push(`
-            <tr class="row-switch-self">
-              <td class="mono"><strong>Switch</strong></td>
+            <tr class="${selfTrCls}">
+              <td class="mono"><strong>${esc(swRoleLabel)}</strong></td>
               <td><strong class="mono copyable" data-copy="${esc(sw.host)}" title="Click to copy IP">${esc(sw.host)}</strong></td>
-              <td><strong>Switch</strong>${sw.username ? `<span class="cell-sub">User: ${esc(sw.username)}</span>` : ""}</td>
+              <td><strong>${esc(swRoleLabel)}</strong>${sw.username ? `<span class="cell-sub">User: ${esc(sw.username)}</span>` : ""}</td>
               <td>${esc(mfg)}</td>
               <td class="mono">${esc(swModelClean)}</td>
               <td>${sw.baseMac ? `<span class="mono copyable" data-copy="${esc(sw.baseMac)}">${esc(sw.baseMac)}</span>` : "&mdash;"}</td>
@@ -1932,16 +2178,25 @@
       }
 
       if (swRows.length > 0) {
+        if (hasFortiBlock && !isFortiSw && !emittedAccessDivider) {
+          emittedAccessDivider = true;
+          rows.push(`
+            <tr class="row-group-divider">
+              <td colspan="8">ACCESS &amp; FIELD SWITCHES</td>
+            </tr>`);
+        }
         const locPart = sw.location ? ` &mdash; ${esc(sw.location)}` : "";
         const poePill = sw.totalPoeWatts > 0
           ? ` &nbsp;<span class="badge badge-poe">${sw.totalPoeWatts.toFixed(1)}W${sw.poeBudgetWatts ? " / " + sw.poeBudgetWatts + "W" : ""}</span>`
           : "";
         const secModel = cleanMetaUI(sw.model);
+        const secCls = isFortiSw ? "row-section row-section-forti" : "row-section";
+        const roleTag = isFortiSw ? `<span class="badge ${sw.deviceRole === "firewall" ? "badge-forti-fw" : "badge-forti-sw"}" style="margin-right:8px">${esc(swRoleLabel.toUpperCase())}</span>` : "";
         rows.push(`
-          <tr class="row-section">
+          <tr class="${secCls}">
             <td colspan="8">
-              ${esc(sw.name)}${locPart}
-              <span class="sec-meta">${esc(sw.host)} &bull; ${esc(sw.manufacturer || "")} ${esc(secModel)} &bull; ${sw.activePorts}/${sw.totalPorts} ports active</span>${poePill}
+              ${roleTag}${esc(sw.name)}${locPart}
+              <span class="sec-meta">${esc(sw.host)} &bull; ${esc(isFortiSw ? "Fortinet" : (sw.manufacturer || ""))} ${esc(secModel)} &bull; ${sw.activePorts}/${sw.totalPorts} ports active</span>${poePill}
             </td>
           </tr>`);
         rows.push(...swRows);
@@ -2444,6 +2699,7 @@
   const EXP_CRED_STORAGE_KEY = "portmap_export_creds_v1";
   const EXP_CRED_IDS = [
     "expDefUser", "expDefPass",
+    "expFortiUser", "expFortiPass",
     "expSwUser", "expSwPass",
     "expCamUser", "expCamPass",
     "expAdamUser", "expAdamPass",
@@ -2455,6 +2711,7 @@
   function collectExportCredentials() {
     return {
       default: { username: $("expDefUser").value.trim(), password: $("expDefPass").value },
+      forti:   { username: $("expFortiUser").value.trim(), password: $("expFortiPass").value },
       switch:  { username: $("expSwUser").value.trim(), password: $("expSwPass").value },
       camera:  { username: $("expCamUser").value.trim(), password: $("expCamPass").value },
       adam:    { username: $("expAdamUser").value.trim(), password: $("expAdamPass").value },

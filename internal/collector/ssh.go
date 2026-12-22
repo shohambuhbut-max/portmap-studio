@@ -310,7 +310,8 @@ func runSwitchCLIProfile(sess cliSession, protoName string, logf func(string)) (
 		ProtocolUsed: protoName,
 	}
 
-	// 1. System info
+	// 1. System info (try standard switch CLI first; if FortiOS/FortiSwitchOS, use dedicated Fortinet CLI profile)
+	gotStdVersion := false
 	for _, cmd := range []string{"show version", "show system", "display version"} {
 		out, err := sess.SendCommand(cmd, 2500*time.Millisecond)
 		if err == nil && len(strings.TrimSpace(out)) > 20 && !isCLIError(out) {
@@ -319,7 +320,13 @@ func runSwitchCLIProfile(sess cliSession, protoName string, logf func(string)) (
 			if hn := extractHostnameFromCLI(out); hn != "" {
 				data.SysName = hn
 			}
+			gotStdVersion = true
 			break
+		}
+	}
+	if !gotStdVersion || strings.Contains(strings.ToLower(data.SysDescr), "forti") {
+		if fortiData, ok := tryCollectFortinetCLI(sess, protoName, logf); ok {
+			return fortiData, nil
 		}
 	}
 

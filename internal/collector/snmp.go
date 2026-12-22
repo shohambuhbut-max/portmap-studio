@@ -55,21 +55,24 @@ const (
 )
 
 type RawSwitchData struct {
-	ProtocolUsed   string
-	SysName        string
-	SysDescr       string
-	Model          string
-	Firmware       string
-	SerialNumber   string
-	Uptime         string
-	BaseMAC        string
-	Location       string
-	PoEBudgetWatts float64
-	Ports          []models.PortInfo
-	MACs           []RawMACEntry
-	LLDP           []models.LLDPNeighbor
-	ARPEntries     []models.ARPEntry
-	Warnings       []string
+	ProtocolUsed         string
+	DeviceRole           string // "firewall", "fortiswitch", "switch"
+	IsFortinet           bool
+	SysName              string
+	SysDescr             string
+	Model                string
+	Firmware             string
+	SerialNumber         string
+	Uptime               string
+	BaseMAC              string
+	Location             string
+	PoEBudgetWatts       float64
+	Ports                []models.PortInfo
+	MACs                 []RawMACEntry
+	LLDP                 []models.LLDPNeighbor
+	ARPEntries           []models.ARPEntry
+	ManagedFortiSwitches []models.FortiDevice
+	Warnings             []string
 }
 
 func buildSNMPClient(host string, port int, ver models.SNMPVersion, community, v3User, v3Auth, v3AuthKey, v3Priv, v3PrivKey string, timeout time.Duration) *gosnmp.GoSNMP {
@@ -204,6 +207,11 @@ func CollectSwitchSNMP(ctx context.Context, target models.SwitchTarget, timeout 
 			}
 		}
 	}
+	// Query Fortinet enterprise MIB (.1.3.6.1.4.1.12356.*) for FortiGate / FortiSwitch serial, firmware, model & FortiLink switches
+	if isFortinetSysObjID(sysObjID) || strings.Contains(strings.ToLower(data.SysDescr), "forti") {
+		collectFortinetSNMPInfo(client, sysObjID, data)
+	}
+
 	if data.Firmware == "" || data.Model == "" {
 		if er, eerr := client.Get([]string{oidEntSoftRev, oidEntModelName, oidEntSerialNum}); eerr == nil {
 			for _, pdu := range er.Variables {
@@ -234,6 +242,12 @@ func CollectSwitchSNMP(ctx context.Context, target models.SwitchTarget, timeout 
 
 	if macRes, err := client.Get([]string{oidBridgeAddress}); err == nil && len(macRes.Variables) > 0 {
 		data.BaseMAC = pduMAC(macRes.Variables[0])
+	}
+	if data.BaseMAC == "" {
+		data.BaseMAC = walkFirstPhysicalMAC(client)
+	}
+	if !data.IsFortinet && IsFortinetMAC(data.BaseMAC) {
+		collectFortinetSNMPInfo(client, sysObjID, data)
 	}
 
 	if logf != nil {
@@ -321,7 +335,11 @@ func CollectSwitchSNMP(ctx context.Context, target models.SwitchTarget, timeout 
 		}
 		nl := strings.ToLower(name)
 		// Filter out virtual/CPU/VLAN/LAG interfaces that sometimes report ifType=6
-		if strings.HasPrefix(nl, "vlan") || strings.HasPrefix(nl, "cpu") ||
+		if data.IsFortinet {
+			if isFortinetVirtualInterface(name) {
+				continue
+			}
+		} else if strings.HasPrefix(nl, "vlan") || strings.HasPrefix(nl, "cpu") ||
 			strings.HasPrefix(nl, "loop") || strings.HasPrefix(nl, "null") ||
 			strings.HasPrefix(nl, "lo") || strings.HasPrefix(nl, "mgmt") ||
 			strings.Contains(nl, "lag") || strings.Contains(nl, "trunk") ||
@@ -429,7 +447,7 @@ func CollectSwitchSNMP(ctx context.Context, target models.SwitchTarget, timeout 
 	} else {
 		bMacs := walkBridgeFDB(client, bridgeToIf, ifIdxToPortName)
 		data.MACs = bMacs
-		if len(bMacs) == 0 {
+		if len(bMacs) == 0 && data.DeviceRole != "firewall" {
 			data.Warnings = append(data.Warnings, "SNMP BRIDGE/Q-BRIDGE MAC table returned 0 entries")
 		}
 	}
@@ -437,8 +455,17 @@ func CollectSwitchSNMP(ctx context.Context, target models.SwitchTarget, timeout 
 	// 3. Walk LLDP neighbors if supported
 	data.LLDP = walkLLDP(client, ifIdxToPortName)
 
-	// 4. Walk switch's own ARP table (useful if L3 switch or management VLAN devices)
-	data.ARPEntries = walkSNMPARP(client, "switch-snmp")
+	// 4. Walk device's own ARP table (critical on FortiGate firewalls & L3 switches)
+	arpSrc := "switch-snmp"
+	if data.DeviceRole == "firewall" {
+		arpSrc = "fortigate-snmp"
+	}
+	arpEntries, arpPortMACs := walkSNMPARPWithIfIdx(client, arpSrc, ifIdxToPortName)
+	data.ARPEntries = arpEntries
+	// On routed FortiGate firewalls where L2 BRIDGE-MIB is empty, map ARP entries to their physical interfaces
+	if data.DeviceRole == "firewall" && len(data.MACs) == 0 && len(arpPortMACs) > 0 {
+		data.MACs = arpPortMACs
+	}
 
 	return data, nil
 }

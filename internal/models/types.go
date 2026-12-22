@@ -141,11 +141,13 @@ type PortInfo struct {
 	Devices     []ConnectedDevice `json:"devices"`
 }
 
-// SwitchResult holds the complete collected inventory for a single switch.
+// SwitchResult holds the complete collected inventory for a single switch (or managed Fortinet firewall/switch).
 type SwitchResult struct {
 	ID             string     `json:"id"`
 	Name           string     `json:"name"`
 	Host           string     `json:"host"`
+	DeviceRole     string     `json:"deviceRole,omitempty"` // "firewall", "fortiswitch", "switch"
+	IsFortinet     bool       `json:"isFortinet,omitempty"`
 	ProtocolUsed   string     `json:"protocolUsed"`
 	Success        bool       `json:"success"`
 	Error          string     `json:"error,omitempty"`
@@ -194,8 +196,33 @@ type ScanSummary struct {
 	AccessDevices  int                  `json:"accessDevices"`
 	AccessMatched  int                  `json:"accessMatched"`
 	ARPCacheSize   int                  `json:"arpCacheSize"`
+	FortiDevices   []FortiDevice        `json:"fortiDevices,omitempty"`
 	Switches       []SwitchResult       `json:"switches"`
 	Subnets        []SubnetAvailability `json:"subnets,omitempty"`
+}
+
+// FortiDevice represents a Fortinet core management device (FortiGate Firewall, FortiSwitch, etc.)
+// discovered either via direct SNMP/SSH scan, FortiLink managed-switch table, or passive LLDP/OUI/TLS detection.
+type FortiDevice struct {
+	ID            string  `json:"id"`
+	Name          string  `json:"name"`
+	Role          string  `json:"role"`    // "Firewall (FortiGate)", "FortiSwitch", "FortiAP", "Fortinet Device"
+	RoleKey       string  `json:"roleKey"` // "firewall", "fortiswitch", "fortiap", "other"
+	Host          string  `json:"host"`
+	MAC           string  `json:"mac,omitempty"`
+	Manufacturer  string  `json:"manufacturer"`
+	Model         string  `json:"model,omitempty"`
+	Firmware      string  `json:"firmware,omitempty"`
+	SerialNumber  string  `json:"serialNumber,omitempty"`
+	Uptime        string  `json:"uptime,omitempty"`
+	Location      string  `json:"location,omitempty"`
+	Status        string  `json:"status,omitempty"`       // "Scanned", "Online (FortiLink)", "Detected (LLDP)", "Detected (Network)"
+	SwitchID      string  `json:"switchId,omitempty"`     // Links to SwitchResult.ID when directly scanned
+	ConnectedVia  string  `json:"connectedVia,omitempty"` // e.g. "SW-CORE-01 Port 1 (1G)" or "FortiLink via FG-100F"
+	TotalPorts    int     `json:"totalPorts,omitempty"`
+	ActivePorts   int     `json:"activePorts,omitempty"`
+	TotalPoEWatts float64 `json:"totalPoeWatts,omitempty"`
+	Notes         string  `json:"notes,omitempty"`
 }
 
 // UsedIPInfo describes an occupied IPv4 address within an analyzed subnet.
@@ -225,11 +252,13 @@ type SubnetAvailability struct {
 	FreeRanges     []IPRange    `json:"freeRanges,omitempty"`
 }
 
-// DiscoveredSwitch represents a switch found via Auto-Discover.
+// DiscoveredSwitch represents a switch or Fortinet management device found via Auto-Discover.
 type DiscoveredSwitch struct {
 	Host         string `json:"host"`
 	Name         string `json:"name"`
 	MAC          string `json:"mac"`
+	Manufacturer string `json:"manufacturer,omitempty"`
+	DeviceRole   string `json:"deviceRole,omitempty"` // "firewall", "fortiswitch", "switch"
 	Model        string `json:"model"`
 	Location     string `json:"location"`
 	SysDescr     string `json:"sysDescr"`
@@ -262,9 +291,10 @@ type CredPair struct {
 }
 
 // ExportCredentials lets users auto-fill Username and Password columns in Excel exports
-// globally (Default) and/or per device category (Switch, Camera, ADAM, Radar, PC, Link).
+// globally (Default) and/or per device category (Forti, Switch, Camera, ADAM, Radar, PC, Link).
 type ExportCredentials struct {
 	Default CredPair `json:"default,omitempty"`
+	Forti   CredPair `json:"forti,omitempty"`
 	Switch  CredPair `json:"switch,omitempty"`
 	Camera  CredPair `json:"camera,omitempty"`
 	ADAM    CredPair `json:"adam,omitempty"`

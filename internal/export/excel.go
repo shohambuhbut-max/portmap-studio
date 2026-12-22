@@ -17,28 +17,33 @@ import (
 )
 
 type sheetStyles struct {
-	titleBanner int
-	subBanner   int
-	sectionHdr  int
-	kpiLabel    int
-	kpiValue    int
-	header      int
-	switchRow   int
-	switchMono  int
-	cell        int
-	cellAlt     int
-	cellMono    int
-	cellMonoAlt int
-	cellCenter  int
-	cellMuted   int
-	cellUplink  int
-	cellUplinkM int
-	cellWarn    int
-	cellOk      int
-	cellErr     int
-	cellPoE     int
-	specLabel   int
-	specValue   int
+	titleBanner     int
+	subBanner       int
+	sectionHdr      int
+	fortiBanner     int
+	fortiSectionHdr int
+	fortiRow        int
+	fortiMono       int
+	groupDivider    int
+	kpiLabel        int
+	kpiValue        int
+	header          int
+	switchRow       int
+	switchMono      int
+	cell            int
+	cellAlt         int
+	cellMono        int
+	cellMonoAlt     int
+	cellCenter      int
+	cellMuted       int
+	cellUplink      int
+	cellUplinkM     int
+	cellWarn        int
+	cellOk          int
+	cellErr         int
+	cellPoE         int
+	specLabel       int
+	specValue       int
 }
 
 // BuildExcel generates a styled .xlsx workbook whose primary sheet ("Switch Port Map")
@@ -134,6 +139,38 @@ func createStyles(f *excelize.File) (*sheetStyles, error) {
 		sectionHdr: makeStyle(&excelize.Style{
 			Font:      &excelize.Font{Bold: true, Size: 11, Color: "FFFFFF", Family: "Segoe UI"},
 			Fill:      excelize.Fill{Type: "pattern", Color: []string{"16181D"}, Pattern: 1},
+			Border:    []excelize.Border{{Type: "left", Color: "E05219", Style: 5}},
+			Alignment: &excelize.Alignment{Vertical: "center", Horizontal: "left", Indent: 1},
+		}),
+		fortiBanner: makeStyle(&excelize.Style{
+			Font:      &excelize.Font{Bold: true, Size: 11, Color: "FFFFFF", Family: "Segoe UI"},
+			Fill:      excelize.Fill{Type: "pattern", Color: []string{"991B1B"}, Pattern: 1},
+			Border:    []excelize.Border{{Type: "left", Color: "EF4444", Style: 5}},
+			Alignment: &excelize.Alignment{Vertical: "center", Horizontal: "left", Indent: 1},
+		}),
+		fortiSectionHdr: makeStyle(&excelize.Style{
+			Font:      &excelize.Font{Bold: true, Size: 11, Color: "FFFFFF", Family: "Segoe UI"},
+			Fill:      excelize.Fill{Type: "pattern", Color: []string{"16181D"}, Pattern: 1},
+			Border:    []excelize.Border{{Type: "left", Color: "DC2626", Style: 5}},
+			Alignment: &excelize.Alignment{Vertical: "center", Horizontal: "left", Indent: 1},
+		}),
+		fortiRow: makeStyle(&excelize.Style{
+			Font:      &excelize.Font{Bold: true, Size: 10, Color: "14161A", Family: "Segoe UI"},
+			Fill:      excelize.Fill{Type: "pattern", Color: []string{"FEF2F2"}, Pattern: 1},
+			Border:    thinBorder,
+			NumFmt:    49,
+			Alignment: &excelize.Alignment{Vertical: "center", Horizontal: "left"},
+		}),
+		fortiMono: makeStyle(&excelize.Style{
+			Font:      &excelize.Font{Bold: true, Size: 10, Color: "991B1B", Family: "Consolas"},
+			Fill:      excelize.Fill{Type: "pattern", Color: []string{"FEF2F2"}, Pattern: 1},
+			Border:    thinBorder,
+			NumFmt:    49,
+			Alignment: &excelize.Alignment{Vertical: "center", Horizontal: "left"},
+		}),
+		groupDivider: makeStyle(&excelize.Style{
+			Font:      &excelize.Font{Bold: true, Size: 10, Color: "FFFFFF", Family: "Segoe UI"},
+			Fill:      excelize.Fill{Type: "pattern", Color: []string{"2D333E"}, Pattern: 1},
 			Border:    []excelize.Border{{Type: "left", Color: "E05219", Style: 5}},
 			Alignment: &excelize.Alignment{Vertical: "center", Horizontal: "left", Indent: 1},
 		}),
@@ -639,6 +676,8 @@ func (idx *physicalOwnerIndex) isRemoteTransitDevice(switchID string, p models.P
 func classifyCredCategory(devLabel, mfgLabel, modelLabel string) string {
 	hay := strings.ToLower(devLabel + " " + mfgLabel + " " + modelLabel)
 	switch {
+	case strings.Contains(hay, "fortinet") || strings.Contains(hay, "fortigate") || strings.Contains(hay, "fortiswitch") || strings.Contains(hay, "firewall"):
+		return "forti"
 	case strings.Contains(hay, "advantech") || strings.Contains(hay, "adam"):
 		return "adam"
 	case strings.Contains(hay, "radar") || strings.Contains(hay, "magos") || strings.Contains(hay, "crisp"):
@@ -659,6 +698,8 @@ func classifyCredCategory(devLabel, mfgLabel, modelLabel string) string {
 func resolveCredsForRow(category, swFallbackUser string, creds models.ExportCredentials) (string, string) {
 	var cat models.CredPair
 	switch category {
+	case "forti":
+		cat = creds.Forti
 	case "switch":
 		cat = creds.Switch
 	case "camera":
@@ -676,7 +717,7 @@ func resolveCredsForRow(category, swFallbackUser string, creds models.ExportCred
 	if user == "" {
 		user = strings.TrimSpace(creds.Default.Username)
 	}
-	if user == "" && category == "switch" {
+	if user == "" && (category == "switch" || category == "forti") {
 		user = nonEmpty(swFallbackUser, "admin")
 	}
 	pass := cat.Password
@@ -686,30 +727,284 @@ func resolveCredsForRow(category, swFallbackUser string, creds models.ExportCred
 	return user, pass
 }
 
-// buildSectionedMapSheet creates the main single-sheet inventory where every switch
-// has its own clearly titled section, with the Switch on Row 1 and every connected
-// device listed underneath in exact port-number order (1, 2, 3, ...).
+func isFortinetSwitch(sw models.SwitchResult) bool {
+	if sw.IsFortinet || sw.DeviceRole == "firewall" || sw.DeviceRole == "fortiswitch" {
+		return true
+	}
+	if strings.EqualFold(sw.Manufacturer, "Fortinet") {
+		return true
+	}
+	hay := strings.ToLower(sw.Model + " " + sw.SysDescr + " " + sw.SerialNumber)
+	if strings.Contains(hay, "fortigate") || strings.Contains(hay, "fortiswitch") || strings.Contains(hay, "fortinet") || strings.Contains(hay, "fortiwifi") {
+		return true
+	}
+	return oui.Lookup(sw.BaseMAC).Vendor == "Fortinet"
+}
+
+func resolveFortiDevicesForExport(s *models.ScanSummary) []models.FortiDevice {
+	if s == nil {
+		return nil
+	}
+	if len(s.FortiDevices) > 0 {
+		return s.FortiDevices
+	}
+	// Fallback extraction for older saved snapshots that predate ScanSummary.FortiDevices
+	var out []models.FortiDevice
+	seen := make(map[string]bool)
+	addIfNew := func(fd models.FortiDevice) {
+		key := strings.ToLower(nonEmpty(oui.NormalizeMAC(fd.MAC), nonEmpty(fd.Host, fd.Name)))
+		if key == "" || seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, fd)
+	}
+	for _, sw := range s.Switches {
+		if isFortinetSwitch(sw) {
+			rk := sw.DeviceRole
+			if rk == "" || rk == "switch" {
+				r, _ := fingerprint.ParseFortinetModel(sw.Model + " " + sw.SysDescr + " " + sw.SerialNumber + " " + sw.Name)
+				if r != "" {
+					rk = r
+				} else {
+					rk = "fortiswitch"
+				}
+			}
+			role := "FortiSwitch"
+			if rk == "firewall" {
+				role = "Firewall (FortiGate)"
+			}
+			addIfNew(models.FortiDevice{
+				ID:            "sw-" + sw.ID,
+				Name:          sw.Name,
+				Role:          role,
+				RoleKey:       rk,
+				Host:          sw.Host,
+				MAC:           oui.NormalizeMAC(sw.BaseMAC),
+				Manufacturer:  "Fortinet",
+				Model:         sw.Model,
+				Firmware:      sw.Firmware,
+				SerialNumber:  sw.SerialNumber,
+				Uptime:        sw.Uptime,
+				Location:      sw.Location,
+				Status:        "Scanned",
+				SwitchID:      sw.ID,
+				TotalPorts:    sw.TotalPorts,
+				ActivePorts:   sw.ActivePorts,
+				TotalPoEWatts: sw.TotalPoEWatts,
+			})
+		}
+	}
+	for _, sw := range s.Switches {
+		if !sw.Success {
+			continue
+		}
+		for _, p := range sw.Ports {
+			portDesc := fmt.Sprintf("%s Port %s", sw.Name, nonEmpty(p.ShortLabel, p.Name))
+			if p.LLDP != nil {
+				hay := strings.ToLower(p.LLDP.SystemName + " " + p.LLDP.SystemDesc)
+				cm := oui.NormalizeMAC(p.LLDP.ChassisID)
+				if strings.Contains(hay, "forti") || oui.Lookup(cm).Vendor == "Fortinet" {
+					r, model := fingerprint.ParseFortinetModel(p.LLDP.SystemDesc + " " + p.LLDP.SystemName)
+					if r == "" {
+						if strings.Contains(hay, "switch") {
+							r = "fortiswitch"
+						} else {
+							r = "firewall"
+						}
+					}
+					role := "Firewall (FortiGate)"
+					if r == "fortiswitch" {
+						role = "FortiSwitch"
+					}
+					addIfNew(models.FortiDevice{
+						Name:         nonEmpty(p.LLDP.SystemName, nonEmpty(model, p.LLDP.ManagementIP)),
+						Role:         role,
+						RoleKey:      r,
+						Host:         p.LLDP.ManagementIP,
+						MAC:          cm,
+						Manufacturer: "Fortinet",
+						Model:        nonEmpty(model, role),
+						Status:       "Detected (LLDP)",
+						ConnectedVia: portDesc,
+					})
+				}
+			}
+			for _, d := range p.Devices {
+				hay := strings.ToLower(d.Vendor + " " + d.Model + " " + d.Hostname + " " + d.DeviceHint)
+				if strings.Contains(hay, "forti") || oui.Lookup(d.MAC).Vendor == "Fortinet" {
+					r, model := fingerprint.ParseFortinetModel(d.Model + " " + d.Hostname + " " + d.DeviceHint)
+					if r == "" {
+						if strings.Contains(hay, "switch") {
+							r = "fortiswitch"
+						} else {
+							r = "firewall"
+						}
+					}
+					role := "Firewall (FortiGate)"
+					if r == "fortiswitch" {
+						role = "FortiSwitch"
+					}
+					addIfNew(models.FortiDevice{
+						Name:         nonEmpty(d.Hostname, nonEmpty(model, d.PrimaryIP)),
+						Role:         role,
+						RoleKey:      r,
+						Host:         d.PrimaryIP,
+						MAC:          oui.NormalizeMAC(d.MAC),
+						Manufacturer: "Fortinet",
+						Model:        nonEmpty(model, role),
+						Status:       "Detected (Network)",
+						ConnectedVia: portDesc,
+					})
+				}
+			}
+		}
+	}
+	return out
+}
+
+var fortiSectionHeaders = []string{
+	"Role", "IP", "Device", "Username", "Password",
+	"Manufacturer", "Model", "MAC Address", "Status / Ports", "Notes",
+}
+
+func writeFortinetSection(f *excelize.File, sheet string, row int, fortiDevs []models.FortiDevice, opts models.ExportOptions, st *sheetStyles) int {
+	if len(fortiDevs) == 0 {
+		return row
+	}
+	// 1. Fortinet Section Banner
+	_ = f.MergeCell(sheet, fmt.Sprintf("A%d", row), fmt.Sprintf("J%d", row))
+	_ = f.SetCellValue(sheet, fmt.Sprintf("A%d", row), "FORTINET NETWORK MANAGEMENT  —  FIREWALL & FORTISWITCH")
+	_ = f.SetCellStyle(sheet, fmt.Sprintf("A%d", row), fmt.Sprintf("J%d", row), st.fortiBanner)
+	_ = f.SetRowHeight(sheet, row, 26)
+	row++
+
+	// 2. Column Headers
+	_ = f.SetRowHeight(sheet, row, 21)
+	for i, h := range fortiSectionHeaders {
+		c := colCell(i+1, row)
+		_ = f.SetCellValue(sheet, c, h)
+		_ = f.SetCellStyle(sheet, c, c, st.header)
+	}
+	row++
+
+	// 3. One clean row per Fortinet management device (Firewall first, then FortiSwitches)
+	for _, fd := range fortiDevs {
+		roleShort := "FortiSwitch"
+		if fd.RoleKey == "firewall" {
+			roleShort = "Firewall"
+		} else if fd.Role != "" && fd.Role != "Firewall (FortiGate)" {
+			roleShort = fd.Role
+		}
+		fUser, fPass := resolveCredsForRow("forti", "admin", opts.Credentials)
+		statusStr := nonEmpty(fd.Status, "Detected")
+		if fd.TotalPorts > 0 {
+			statusStr = fmt.Sprintf("%d ports (%d up)", fd.TotalPorts, fd.ActivePorts)
+			if fd.TotalPoEWatts > 0 {
+				statusStr += fmt.Sprintf(" • %.1fW", fd.TotalPoEWatts)
+			}
+		}
+		var noteParts []string
+		if isCleanMetaVal(fd.Firmware) {
+			noteParts = append(noteParts, "FW "+strings.TrimSpace(fd.Firmware))
+		}
+		if isCleanMetaVal(fd.SerialNumber) {
+			noteParts = append(noteParts, "SN "+strings.TrimSpace(fd.SerialNumber))
+		}
+		if fd.ConnectedVia != "" {
+			noteParts = append(noteParts, "Via "+fd.ConnectedVia)
+		}
+		if fd.Location != "" {
+			noteParts = append(noteParts, fd.Location)
+		}
+		if fd.Notes != "" && !strings.Contains(strings.Join(noteParts, " "), fd.Notes) {
+			noteParts = append(noteParts, fd.Notes)
+		}
+		vals := []string{
+			roleShort,
+			nonEmpty(fd.Host, "—"),
+			nonEmpty(fd.Name, nonEmpty(fd.Model, roleShort)),
+			fUser,
+			fPass,
+			"Fortinet",
+			cleanSwitchModel(fd.Model, "Fortinet"),
+			fd.MAC,
+			statusStr,
+			strings.Join(noteParts, " | "),
+		}
+		_ = f.SetRowHeight(sheet, row, 21)
+		for i, v := range vals {
+			c := colCell(i+1, row)
+			_ = f.SetCellValue(sheet, c, v)
+			if i == 1 || i == 7 {
+				_ = f.SetCellStyle(sheet, c, c, st.fortiMono)
+			} else {
+				_ = f.SetCellStyle(sheet, c, c, st.fortiRow)
+			}
+		}
+		row++
+	}
+	return row
+}
+
+// buildSectionedMapSheet creates the main single-sheet inventory with a dedicated
+// Fortinet Network Management section (Firewall & FortiSwitch) at the top when present,
+// followed by each managed switch's port-ordered section.
 func buildSectionedMapSheet(f *excelize.File, sheet string, s *models.ScanSummary, opts models.ExportOptions, st *sheetStyles, owners *physicalOwnerIndex) {
 	row := 1
-	for idx, sw := range s.Switches {
+
+	fortiDevs := resolveFortiDevicesForExport(s)
+	var fortiSwitches, accessSwitches []models.SwitchResult
+	for _, sw := range s.Switches {
+		if isFortinetSwitch(sw) {
+			fortiSwitches = append(fortiSwitches, sw)
+		} else {
+			accessSwitches = append(accessSwitches, sw)
+		}
+	}
+
+	hasForti := len(fortiDevs) > 0 || len(fortiSwitches) > 0
+	if hasForti {
+		if len(fortiDevs) > 0 {
+			row = writeFortinetSection(f, sheet, row, fortiDevs, opts, st)
+			_ = f.SetRowHeight(sheet, row, 14)
+			row++
+		}
+		for idx, sw := range fortiSwitches {
+			row = writeSwitchSection(f, sheet, row, sw, opts, st, owners)
+			if idx < len(fortiSwitches)-1 || len(accessSwitches) > 0 {
+				_ = f.SetRowHeight(sheet, row, 14)
+				row++
+			}
+		}
+		if len(accessSwitches) > 0 {
+			_ = f.MergeCell(sheet, fmt.Sprintf("A%d", row), fmt.Sprintf("J%d", row))
+			_ = f.SetCellValue(sheet, fmt.Sprintf("A%d", row), "ACCESS & FIELD SWITCHES")
+			_ = f.SetCellStyle(sheet, fmt.Sprintf("A%d", row), fmt.Sprintf("J%d", row), st.groupDivider)
+			_ = f.SetRowHeight(sheet, row, 22)
+			row++
+		}
+	}
+
+	for idx, sw := range accessSwitches {
 		row = writeSwitchSection(f, sheet, row, sw, opts, st, owners)
-		if idx < len(s.Switches)-1 {
+		if idx < len(accessSwitches)-1 {
 			_ = f.SetRowHeight(sheet, row, 14)
 			row++ // Clean blank separator row between switch sections
 		}
 	}
 
 	widths := map[string]float64{
-		"A": 12, // Port
+		"A": 13, // Port / Role
 		"B": 16, // IP
 		"C": 26, // Device
 		"D": 13, // Username
 		"E": 13, // Password
 		"F": 20, // Manufacturer
-		"G": 20, // Model
+		"G": 22, // Model
 		"H": 19, // MAC Address
-		"I": 14, // Speed / PoE
-		"J": 32, // Notes
+		"I": 16, // Speed / PoE / Status
+		"J": 36, // Notes
 	}
 	for col, w := range widths {
 		_ = f.SetColWidth(sheet, col, col, w)
@@ -718,14 +1013,37 @@ func buildSectionedMapSheet(f *excelize.File, sheet string, s *models.ScanSummar
 }
 
 func writeSwitchSection(f *excelize.File, sheet string, row int, sw models.SwitchResult, opts models.ExportOptions, st *sheetStyles, owners *physicalOwnerIndex) int {
-	// 1. Switch Section Title Banner (e.g. "switch-a.1 — left switch - tower A")
+	isForti := isFortinetSwitch(sw)
+	roleLabel := "Switch"
+	if isForti {
+		if sw.DeviceRole == "firewall" {
+			roleLabel = "Firewall"
+		} else {
+			roleLabel = "FortiSwitch"
+		}
+	}
+
+	// 1. Switch Section Title Banner (e.g. "FG-100F-CORE [Firewall] — Server Room" or "switch-a.1 — tower A")
 	title := sw.Name
+	if isForti {
+		title = fmt.Sprintf("%s  [%s]", sw.Name, roleLabel)
+	}
 	if strings.TrimSpace(sw.Location) != "" {
-		title = fmt.Sprintf("%s  —  %s", sw.Name, strings.TrimSpace(sw.Location))
+		title = fmt.Sprintf("%s  —  %s", title, strings.TrimSpace(sw.Location))
+	}
+	hdrStyle := st.sectionHdr
+	selfRowStyle := st.switchRow
+	selfMonoStyle := st.switchMono
+	credCat := "switch"
+	if isForti {
+		hdrStyle = st.fortiSectionHdr
+		selfRowStyle = st.fortiRow
+		selfMonoStyle = st.fortiMono
+		credCat = "forti"
 	}
 	_ = f.MergeCell(sheet, fmt.Sprintf("A%d", row), fmt.Sprintf("J%d", row))
 	_ = f.SetCellValue(sheet, fmt.Sprintf("A%d", row), title)
-	_ = f.SetCellStyle(sheet, fmt.Sprintf("A%d", row), fmt.Sprintf("J%d", row), st.sectionHdr)
+	_ = f.SetCellStyle(sheet, fmt.Sprintf("A%d", row), fmt.Sprintf("J%d", row), hdrStyle)
 	_ = f.SetRowHeight(sheet, row, 25)
 	row++
 
@@ -738,8 +1056,11 @@ func writeSwitchSection(f *excelize.File, sheet string, row int, sw models.Switc
 	}
 	row++
 
-	// 3. Switch Itself as Row 1 of the section
+	// 3. Switch / Firewall Itself as Row 1 of the section
 	mfg := nonEmpty(sw.Manufacturer, "Advice")
+	if isForti {
+		mfg = "Fortinet"
+	}
 	model := cleanSwitchModel(sw.Model, mfg)
 	swNotes := buildSwitchNotes(sw)
 	swSpeed := fmt.Sprintf("%d ports (%d up)", sw.TotalPorts, sw.ActivePorts)
@@ -747,11 +1068,11 @@ func writeSwitchSection(f *excelize.File, sheet string, row int, sw models.Switc
 		swSpeed = "FAILED"
 		swNotes = sw.Error
 	}
-	swUser, swPass := resolveCredsForRow("switch", sw.Username, opts.Credentials)
+	swUser, swPass := resolveCredsForRow(credCat, sw.Username, opts.Credentials)
 	swVals := []string{
-		"Switch",
+		roleLabel,
 		sw.Host,
-		"Switch",
+		roleLabel,
 		swUser,
 		swPass,
 		mfg,
@@ -767,9 +1088,9 @@ func writeSwitchSection(f *excelize.File, sheet string, row int, sw models.Switc
 		if !sw.Success && i == 8 {
 			_ = f.SetCellStyle(sheet, c, c, st.cellErr)
 		} else if i == 1 || i == 7 {
-			_ = f.SetCellStyle(sheet, c, c, st.switchMono)
+			_ = f.SetCellStyle(sheet, c, c, selfMonoStyle)
 		} else {
-			_ = f.SetCellStyle(sheet, c, c, st.switchRow)
+			_ = f.SetCellStyle(sheet, c, c, selfRowStyle)
 		}
 	}
 	row++
@@ -1282,12 +1603,87 @@ func buildOverviewSheet(f *excelize.File, sheet string, s *models.ScanSummary, s
 		_ = f.SetCellStyle(sheet, k.c1+"5", k.c2+"5", st.kpiValue)
 	}
 
+	startRow := 7
+	fortiDevs := resolveFortiDevicesForExport(s)
+	if len(fortiDevs) > 0 {
+		_ = f.MergeCell(sheet, fmt.Sprintf("A%d", startRow), fmt.Sprintf("M%d", startRow))
+		_ = f.SetCellValue(sheet, fmt.Sprintf("A%d", startRow), "FORTINET NETWORK MANAGEMENT  —  FIREWALL & FORTISWITCH")
+		_ = f.SetCellStyle(sheet, fmt.Sprintf("A%d", startRow), fmt.Sprintf("M%d", startRow), st.fortiBanner)
+		_ = f.SetRowHeight(sheet, startRow, 24)
+		startRow++
+
+		fHeaders := []string{
+			"Role", "Device Name", "Management IP", "Manufacturer", "Model",
+			"Status", "Active Ports", "Total Ports", "PoE (W)",
+			"Serial Number", "Firmware", "MAC Address", "Connected Via / Location",
+		}
+		_ = f.SetRowHeight(sheet, startRow, 22)
+		for i, h := range fHeaders {
+			cell := colCell(i+1, startRow)
+			_ = f.SetCellValue(sheet, cell, h)
+			_ = f.SetCellStyle(sheet, cell, cell, st.header)
+		}
+		startRow++
+
+		for _, fd := range fortiDevs {
+			_ = f.SetRowHeight(sheet, startRow, 21)
+			poeStr := "—"
+			if fd.TotalPoEWatts > 0 {
+				poeStr = fmt.Sprintf("%.1f W", fd.TotalPoEWatts)
+			}
+			apStr := any("—")
+			tpStr := any("—")
+			if fd.TotalPorts > 0 {
+				apStr = fd.ActivePorts
+				tpStr = fd.TotalPorts
+			}
+			fVals := []any{
+				nonEmpty(fd.Role, "Fortinet"),
+				nonEmpty(fd.Name, fd.Model),
+				nonEmpty(fd.Host, "—"),
+				"Fortinet",
+				cleanSwitchModel(fd.Model, "Fortinet"),
+				nonEmpty(fd.Status, "Detected"),
+				apStr,
+				tpStr,
+				poeStr,
+				fd.SerialNumber,
+				fd.Firmware,
+				fd.MAC,
+				joinNonEmpty(" | ", fd.ConnectedVia, fd.Location),
+			}
+			for c, v := range fVals {
+				cell := colCell(c+1, startRow)
+				_ = f.SetCellValue(sheet, cell, v)
+				switch c {
+				case 2, 9, 11:
+					_ = f.SetCellStyle(sheet, cell, cell, st.fortiMono)
+				case 5:
+					if strings.Contains(strings.ToLower(fd.Status), "fail") || strings.Contains(strings.ToLower(fd.Status), "offline") {
+						_ = f.SetCellStyle(sheet, cell, cell, st.cellErr)
+					} else {
+						_ = f.SetCellStyle(sheet, cell, cell, st.cellOk)
+					}
+				case 8:
+					if fd.TotalPoEWatts > 0 {
+						_ = f.SetCellStyle(sheet, cell, cell, st.cellPoE)
+					} else {
+						_ = f.SetCellStyle(sheet, cell, cell, st.fortiRow)
+					}
+				default:
+					_ = f.SetCellStyle(sheet, cell, cell, st.fortiRow)
+				}
+			}
+			startRow++
+		}
+		startRow++ // Clean gap before Scanned Switches table
+	}
+
 	headers := []string{
 		"Switch Name", "Management IP", "Manufacturer", "Model", "Status",
 		"Active Ports", "Total Ports", "Uplinks", "PoE (W)",
 		"Access Devs", "Matched IPs", "Uptime", "Location",
 	}
-	const startRow = 7
 	_ = f.SetRowHeight(sheet, startRow, 24)
 	for i, h := range headers {
 		cell := colCell(i+1, startRow)
@@ -1342,9 +1738,9 @@ func buildOverviewSheet(f *excelize.File, sheet string, s *models.ScanSummary, s
 	}
 
 	widths := map[string]float64{
-		"A": 20, "B": 16, "C": 14, "D": 18, "E": 10,
-		"F": 12, "G": 11, "H": 10, "I": 11, "J": 12,
-		"K": 12, "L": 15, "M": 26,
+		"A": 20, "B": 18, "C": 16, "D": 18, "E": 18,
+		"F": 14, "G": 11, "H": 10, "I": 11, "J": 18,
+		"K": 16, "L": 18, "M": 28,
 	}
 	for col, w := range widths {
 		_ = f.SetColWidth(sheet, col, col, w)

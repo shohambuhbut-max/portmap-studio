@@ -2194,6 +2194,168 @@ html, body {
   border-top: 1px dashed var(--border-strong);
 }
 
+/* ==================== FORTINET NETWORK MANAGEMENT SECTION ==================== */
+.forti-section {
+  background: var(--bg-card);
+  border: 1px solid #fecaca;
+  border-left: 4px solid #dc2626;
+  border-radius: var(--radius);
+  padding: 11px 14px;
+  margin-bottom: 12px;
+  box-shadow: var(--shadow-sm);
+}
+.forti-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 9px;
+}
+.forti-sec-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--ink);
+}
+.forti-shield-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  background: #dc2626;
+  box-shadow: 0 0 0 3px #fee2e2;
+  display: inline-block;
+}
+.forti-sec-sub {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  font-weight: 500;
+}
+.forti-count-pill {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #991b1b;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+.forti-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(295px, 1fr));
+  gap: 9px;
+}
+.forti-card {
+  background: #fffafa;
+  border: 1px solid #f3d4d4;
+  border-radius: var(--radius-sm);
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  transition: border-color 0.14s, box-shadow 0.14s;
+}
+.forti-card:hover {
+  border-color: #dc2626;
+}
+.forti-card.active {
+  border-color: #dc2626;
+  box-shadow: 0 0 0 2px rgba(220, 38, 38, 0.16);
+  background: #fff5f5;
+}
+.forti-card-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.forti-card-name {
+  font-size: 12.5px;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 155px;
+}
+.forti-card-ip {
+  margin-left: auto;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #991b1b;
+}
+.forti-card-meta {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+}
+.forti-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px dashed #f3d4d4;
+}
+.forti-card-mac {
+  font-size: 10.5px;
+  color: var(--ink-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.badge-forti-fw {
+  background: #991b1b;
+  color: #ffffff;
+  font-weight: 700;
+  font-size: 9.5px;
+  letter-spacing: 0.04em;
+  padding: 2px 6px;
+}
+.badge-forti-sw {
+  background: #fee2e2;
+  color: #991b1b;
+  border: 1px solid #fca5a5;
+  font-weight: 700;
+  font-size: 9.5px;
+  letter-spacing: 0.04em;
+  padding: 1px 6px;
+}
+.sw-tab-forti {
+  border-left: 3px solid #dc2626 !important;
+}
+.port-table tr.row-forti-banner td {
+  background: #991b1b;
+  color: #ffffff;
+  font-weight: 700;
+  font-size: 11.5px;
+  letter-spacing: 0.04em;
+  padding: 8px 12px;
+  border-left: 4px solid #ef4444;
+}
+.port-table tr.row-forti-banner .sec-meta {
+  color: #fecaca;
+  margin-left: 10px;
+  font-weight: 500;
+}
+.port-table tr.row-forti-self td {
+  background: #fef2f2;
+  font-weight: 600;
+  border-bottom: 1px solid #fecaca;
+}
+.port-table tr.row-section-forti td {
+  border-left: 4px solid #dc2626 !important;
+}
+.port-table tr.row-group-divider td {
+  background: #272b36;
+  color: #e5e7eb;
+  font-weight: 700;
+  font-size: 10.5px;
+  letter-spacing: 0.07em;
+  padding: 6px 12px;
+  border-left: 4px solid var(--accent);
+}
+
 @media (max-width: 1020px) {
   .setup-grid { grid-template-columns: 1fr; }
   .defaults-row { grid-template-columns: 1fr 1fr; }

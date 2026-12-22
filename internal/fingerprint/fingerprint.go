@@ -1085,8 +1085,26 @@ func ParseHTTPFingerprint(ip, serverHdr, authHdr, body string) (DeviceIdentity, 
 			model = cleanGenericWord(title)
 		}
 		return DeviceIdentity{IP: ip, Manufacturer: "Ubiquiti", Model: model, DeviceType: devType, FriendlyName: cleanGenericWord(title), Source: "http"}, true
-	case strings.Contains(bodyL, "fortigate") || strings.Contains(strings.ToLower(title), "fortigate") || strings.Contains(bodyL, "fortinet"):
-		return DeviceIdentity{IP: ip, Manufacturer: "Fortinet", DeviceType: "Firewall", Model: cleanGenericWord(title), Source: "http"}, true
+	case strings.Contains(bodyL, "fortiswitch") || strings.Contains(strings.ToLower(title), "fortiswitch"):
+		role, model := ParseFortinetModel(title + " " + body)
+		if model == "" {
+			model = cleanGenericWord(title)
+		}
+		devType := "FortiSwitch"
+		if role == "firewall" {
+			devType = "Firewall"
+		}
+		return DeviceIdentity{IP: ip, Manufacturer: "Fortinet", DeviceType: devType, Model: model, Source: "http"}, true
+	case strings.Contains(bodyL, "fortigate") || strings.Contains(strings.ToLower(title), "fortigate") || strings.Contains(bodyL, "fortinet") || strings.Contains(bodyL, "fortios"):
+		role, model := ParseFortinetModel(title + " " + body)
+		if model == "" {
+			model = cleanGenericWord(title)
+		}
+		devType := "Firewall"
+		if role == "fortiswitch" {
+			devType = "FortiSwitch"
+		}
+		return DeviceIdentity{IP: ip, Manufacturer: "Fortinet", DeviceType: devType, Model: model, Source: "http"}, true
 	case strings.Contains(strings.ToLower(title), "proxmox"):
 		return DeviceIdentity{IP: ip, Manufacturer: "Proxmox", DeviceType: "Virtualization Server", FriendlyName: cleanGenericWord(title), Source: "http"}, true
 	case strings.Contains(strings.ToLower(title), "esxi") || strings.Contains(bodyL, "vmware esxi"):
@@ -1196,6 +1214,69 @@ func IsMikroTikWirelessModel(model string) bool {
 	return false
 }
 
+var (
+	fortiGateSerialRe   = regexp.MustCompile(`(?i)\b(FG[TR]?|FWF|FGVM|FGD)[-_]?([0-9]{2,4}[A-Z](?:-(?:POE|DC|2R|3G4G|DSL|SFP|LENC))?)`)
+	fortiSwitchSerialRe = regexp.MustCompile(`(?i)\b(?:FSW?|FS)[-_]?([0-9]{3,4}[A-Z](?:-(?:POE|FPOE|DC|FIBER))?)|\bS([1-9][0-9]{2}[A-Z])(FP|FF|FN|EP|EF|EN|DP|DF|DN|P|F|N)?[0-9A-Z]{6,}`)
+	fortiTextModelRe    = regexp.MustCompile(`(?i)\b(FortiGate[- ]?(?:Rugged[- ]?)?[0-9]{2,4}[A-Z](?:-(?:POE|DC|2R|3G4G|DSL|SFP))?|FortiWiFi[- ]?[0-9]{2,4}[A-Z](?:-(?:POE|3G4G))?|FortiSwitch[- ]?(?:Rugged[- ]?)?[0-9]{3,4}[A-Z](?:-(?:POE|FPOE|DC|FIBER))?)\b`)
+)
+
+// ParseFortinetModel extracts the Fortinet role ("firewall" or "fortiswitch") and human-readable
+// hardware model (e.g. "FortiGate 100F", "FortiSwitch 124F-FPOE") from serial numbers, sysDescr,
+// HTTP titles, LLDP descriptions, or TLS certificate CNs.
+func ParseFortinetModel(raw string) (role, model string) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", ""
+	}
+	if m := fortiTextModelRe.FindStringSubmatch(s); len(m) == 2 {
+		cleaned := strings.Join(strings.Fields(strings.ReplaceAll(m[1], "_", " ")), " ")
+		low := strings.ToLower(cleaned)
+		if strings.Contains(low, "fortiswitch") {
+			return "fortiswitch", cleaned
+		}
+		return "firewall", cleaned
+	}
+	if m := fortiSwitchSerialRe.FindStringSubmatch(s); len(m) >= 2 {
+		if m[1] != "" {
+			return "fortiswitch", "FortiSwitch " + strings.ToUpper(m[1])
+		}
+		if len(m) >= 4 && m[2] != "" {
+			base := strings.ToUpper(m[2])
+			sfx := strings.ToUpper(m[3])
+			switch sfx {
+			case "FP", "EP", "DP", "P":
+				return "fortiswitch", "FortiSwitch " + base + "-POE"
+			case "FF", "EF", "DF", "F":
+				return "fortiswitch", "FortiSwitch " + base + "-FPOE"
+			default:
+				return "fortiswitch", "FortiSwitch " + base
+			}
+		}
+	}
+	if m := fortiGateSerialRe.FindStringSubmatch(s); len(m) == 3 {
+		pfx := strings.ToUpper(m[1])
+		num := strings.ToUpper(m[2])
+		switch pfx {
+		case "FWF":
+			return "firewall", "FortiWiFi " + num
+		case "FGR":
+			return "firewall", "FortiGate Rugged " + num
+		case "FGVM":
+			return "firewall", "FortiGate-VM"
+		default:
+			return "firewall", "FortiGate " + num
+		}
+	}
+	low := strings.ToLower(s)
+	switch {
+	case strings.Contains(low, "fortiswitch"):
+		return "fortiswitch", "FortiSwitch"
+	case strings.Contains(low, "fortigate") || strings.Contains(low, "fortiwifi") || strings.Contains(low, "fortios"):
+		return "firewall", "FortiGate"
+	}
+	return "", ""
+}
+
 func parseSNMPDeviceDescr(ip, sd string) DeviceIdentity {
 	sdl := strings.ToLower(sd)
 	id := DeviceIdentity{IP: ip, Source: "snmp"}
@@ -1204,6 +1285,18 @@ func parseSNMPDeviceDescr(ip, sd string) DeviceIdentity {
 		id.Manufacturer = "Advantech"
 		id.Model = "ADAM-6000"
 		id.DeviceType = "ADAM"
+	case strings.Contains(sdl, "fortiswitch") || strings.Contains(sdl, "fortigate") || strings.Contains(sdl, "fortinet") || strings.Contains(sdl, "fortios"):
+		id.Manufacturer = "Fortinet"
+		role, model := ParseFortinetModel(sd)
+		id.Model = model
+		if id.Model == "" {
+			id.Model = truncateStr(sd, 40)
+		}
+		if role == "fortiswitch" {
+			id.DeviceType = "FortiSwitch"
+		} else {
+			id.DeviceType = "Firewall"
+		}
 	case strings.Contains(sdl, "mikrotik") || strings.Contains(sdl, "routeros"):
 		id.Manufacturer = "MikroTik"
 		model := CleanMikroTikModel(sd)

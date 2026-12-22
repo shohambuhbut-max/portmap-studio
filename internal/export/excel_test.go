@@ -45,18 +45,29 @@ func TestBuildExcelWorkbook(t *testing.T) {
 		}
 	}
 
-	// Verify Sectioned Switch Port Map starts with first switch section & Switch row
+	// Verify Sectioned Switch Port Map starts with Fortinet Management section (Demo has FG-100F-CORE)
+	// followed by the Access Switches sections
 	secTitle, _ := f.GetCellValue("Switch Port Map", "A1")
 	if secTitle == "" {
 		t.Errorf("Switch Port Map A1 section title missing")
 	}
-	swTag, _ := f.GetCellValue("Switch Port Map", "A3")
-	if swTag != "Switch" {
-		t.Errorf("expected A3='Switch', got %q", swTag)
+	fortiRole, _ := f.GetCellValue("Switch Port Map", "A3")
+	if fortiRole != "Firewall" {
+		t.Errorf("expected A3='Firewall' in Fortinet section, got %q", fortiRole)
 	}
 	rows, err := f.GetRows("Switch Port Map")
 	if err != nil || len(rows) < 35 {
 		t.Fatalf("expected >= 35 rows in Switch Port Map, got %d (err=%v)", len(rows), err)
+	}
+	foundSwitchRow := false
+	for _, r := range rows {
+		if len(r) > 0 && r[0] == "Switch" {
+			foundSwitchRow = true
+			break
+		}
+	}
+	if !foundSwitchRow {
+		t.Errorf("expected Switch row in Switch Port Map sections")
 	}
 
 	// Verify per-switch sheet contains all 28 ports of SW-CORE-01
@@ -337,5 +348,128 @@ func TestExcelShowsWirelessLinksAndHidesPureSwitchUplinks(t *testing.T) {
 		if seen[wantIP] != 1 {
 			t.Fatalf("expected wireless link %s to appear exactly once, got %d", wantIP, seen[wantIP])
 		}
+	}
+}
+
+func TestExcelDedicatedFortinetSectionWithFirewallAndFortiSwitch(t *testing.T) {
+	summary := &models.ScanSummary{
+		FortiDevices: []models.FortiDevice{
+			{
+				ID: "sw-fg-1", Name: "FG-100F-MAIN", Role: "Firewall (FortiGate)", RoleKey: "firewall",
+				Host: "192.168.12.1", MAC: "08:5B:0E:AA:00:01", Manufacturer: "Fortinet",
+				Model: "FortiGate 100F", Firmware: "v7.2.8 (build1639)", SerialNumber: "FG100FTK22001234",
+				Status: "Scanned", SwitchID: "fg-1", TotalPorts: 16, ActivePorts: 4,
+			},
+			{
+				ID: "sw-fsw-1", Name: "FSW-124F-CORE", Role: "FortiSwitch", RoleKey: "fortiswitch",
+				Host: "192.168.12.2", MAC: "D4:76:A0:BB:00:02", Manufacturer: "Fortinet",
+				Model: "FortiSwitch 124F-FPOE", Firmware: "v7.4.3 (build0817)", SerialNumber: "S124FF5921001234",
+				Status: "Scanned", SwitchID: "fsw-1", TotalPorts: 24, ActivePorts: 12, TotalPoEWatts: 48.5,
+			},
+			{
+				ID: "fortilink-s108ep", Name: "FSW-108E-GATE", Role: "FortiSwitch", RoleKey: "fortiswitch",
+				Host: "169.254.1.3", Manufacturer: "Fortinet",
+				Model: "FortiSwitch 108E-POE", Firmware: "v7.4.3", SerialNumber: "S108EP5921005555",
+				Status: "Online (FortiLink)", ConnectedVia: "FortiLink via FG-100F-MAIN",
+			},
+		},
+		Switches: []models.SwitchResult{
+			{
+				ID: "fg-1", Name: "FG-100F-MAIN", Host: "192.168.12.1", DeviceRole: "firewall", IsFortinet: true,
+				Manufacturer: "Fortinet", Model: "FortiGate 100F", Firmware: "v7.2.8 (build1639)", SerialNumber: "FG100FTK22001234",
+				BaseMAC: "08:5B:0E:AA:00:01", Success: true, TotalPorts: 16, ActivePorts: 4,
+				Ports: []models.PortInfo{
+					{PortNumber: 1, Name: "internal1", ShortLabel: "1", OperStatus: "Up", SpeedLabel: "1G", IsUplink: false,
+						Devices: []models.ConnectedDevice{{MAC: "D4:76:A0:BB:00:02", Vendor: "Fortinet", Model: "FortiSwitch 124F-FPOE", PrimaryIP: "192.168.12.2", IPs: []string{"192.168.12.2"}}}},
+				},
+			},
+			{
+				ID: "fsw-1", Name: "FSW-124F-CORE", Host: "192.168.12.2", DeviceRole: "fortiswitch", IsFortinet: true,
+				Manufacturer: "Fortinet", Model: "FortiSwitch 124F-FPOE", Firmware: "v7.4.3 (build0817)", SerialNumber: "S124FF5921001234",
+				BaseMAC: "D4:76:A0:BB:00:02", Success: true, TotalPorts: 24, ActivePorts: 12, TotalPoEWatts: 48.5,
+				Ports: []models.PortInfo{
+					{PortNumber: 1, Name: "port1", ShortLabel: "1", OperStatus: "Up", SpeedLabel: "1G", PoEWatts: 8.4, PoEActive: true,
+						Devices: []models.ConnectedDevice{{MAC: "04:EE:CD:11:22:33", Vendor: "Hikvision", Model: "DS-2CD2T47G2-L", DeviceHint: "IP Camera", PrimaryIP: "192.168.12.14", IPs: []string{"192.168.12.14"}}}},
+				},
+			},
+			{
+				ID: "sw-1", Name: "rekuz-1", Host: "192.168.12.10", DeviceRole: "switch",
+				Manufacturer: "Advice", Model: "GIS8UP2X360", BaseMAC: "54:A4:93:00:00:01", Success: true, TotalPorts: 12, ActivePorts: 6,
+				Ports: []models.PortInfo{
+					{PortNumber: 1, Name: "Gi1", ShortLabel: "1", OperStatus: "Up", SpeedLabel: "100M",
+						Devices: []models.ConnectedDevice{{MAC: "74:FE:48:00:00:01", Vendor: "Advantech (ADAM)", Model: "ADAM-6060", PrimaryIP: "192.168.12.19", IPs: []string{"192.168.12.19"}}}},
+				},
+			},
+		},
+	}
+
+	opts := models.ExportOptions{
+		Credentials: models.ExportCredentials{
+			Forti:  models.CredPair{Username: "fortiadmin", Password: "FortiPass!"},
+			Switch: models.CredPair{Username: "admin", Password: "SwPass!"},
+		},
+	}
+
+	raw, err := BuildExcel(summary, opts)
+	if err != nil {
+		t.Fatalf("BuildExcel failed: %v", err)
+	}
+	f, err := excelize.OpenReader(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("reopen xlsx: %v", err)
+	}
+	defer f.Close()
+
+	rows, _ := f.GetRows("Switch Port Map")
+	if len(rows) < 10 {
+		t.Fatalf("expected >= 10 rows, got %d", len(rows))
+	}
+	if rows[0][0] != "FORTINET NETWORK MANAGEMENT  —  FIREWALL & FORTISWITCH" {
+		t.Fatalf("expected Fortinet banner on row 1, got %q", rows[0][0])
+	}
+	// Verify all 3 Fortinet devices appear in the top Fortinet summary table with Forti credentials
+	if rows[2][0] != "Firewall" || rows[2][1] != "192.168.12.1" || rows[2][3] != "fortiadmin" || rows[2][4] != "FortiPass!" || rows[2][6] != "FortiGate 100F" {
+		t.Fatalf("unexpected FortiGate summary row: %v", rows[2])
+	}
+	if rows[3][0] != "FortiSwitch" || rows[3][1] != "192.168.12.2" || rows[3][3] != "fortiadmin" || rows[3][4] != "FortiPass!" || rows[3][6] != "FortiSwitch 124F-FPOE" {
+		t.Fatalf("unexpected FortiSwitch summary row: %v", rows[3])
+	}
+	if rows[4][0] != "FortiSwitch" || rows[4][1] != "169.254.1.3" || rows[4][6] != "FortiSwitch 108E-POE" {
+		t.Fatalf("unexpected FortiLink FortiSwitch summary row: %v", rows[4])
+	}
+
+	// Verify Access Switches divider appears AFTER Fortinet sections and rekuz-1 uses Switch credentials
+	accessDividerIdx := -1
+	fortiSwSectionIdx := -1
+	rekuzRowOK := false
+	for i, r := range rows {
+		if len(r) > 0 && r[0] == "ACCESS & FIELD SWITCHES" {
+			accessDividerIdx = i
+		}
+		if len(r) > 0 && r[0] == "FSW-124F-CORE  [FortiSwitch]" {
+			fortiSwSectionIdx = i
+		}
+		if len(r) >= 5 && r[0] == "Switch" && r[1] == "192.168.12.10" && r[3] == "admin" && r[4] == "SwPass!" {
+			rekuzRowOK = true
+		}
+	}
+	if fortiSwSectionIdx == -1 || accessDividerIdx == -1 || fortiSwSectionIdx > accessDividerIdx {
+		t.Fatalf("expected FortiSwitch port section before ACCESS & FIELD SWITCHES divider (fortiSw=%d, divider=%d)", fortiSwSectionIdx, accessDividerIdx)
+	}
+	if !rekuzRowOK {
+		t.Fatalf("expected rekuz-1 Switch row with Switch credentials admin/SwPass!")
+	}
+
+	// Verify Overview sheet also includes the Fortinet Management section
+	ovRows, _ := f.GetRows("Overview")
+	foundOvForti := false
+	for _, r := range ovRows {
+		if len(r) > 0 && r[0] == "FORTINET NETWORK MANAGEMENT  —  FIREWALL & FORTISWITCH" {
+			foundOvForti = true
+			break
+		}
+	}
+	if !foundOvForti {
+		t.Fatalf("expected Fortinet Management section in Overview sheet")
 	}
 }
